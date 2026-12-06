@@ -1,4 +1,4 @@
-From 55995e47872b344267afe7c1bebb2bb085d0358b Mon Sep 17 00:00:00 2001
+From 1e989e599e4f5a228ff4811152bf34edb97aa34d Mon Sep 17 00:00:00 2001
 From: Filyus <filyus@filyus.ru>
 Date: Fri, 20 Nov 2026 19:29:08 +0500
 Subject: [PATCH 1/2] feat: add tokenHelper, a program that prints a registry
@@ -16,7 +16,7 @@ See docs/lib/content/configuring-npm/npmrc.md for the full specification of per-
  lib/utils/get-identity.js                     |    6 +-
  lib/utils/oidc.js                             |    3 +
  lib/utils/publish-config.js                   |   24 +
- lib/utils/token-helper.js                     |  460 ++++++
+ lib/utils/token-helper.js                     |  460 +++++
  package.json                                  |    2 +-
  test/fixtures/mock-npm.js                     |    6 +
  test/fixtures/token-helper/helper             |    2 +
@@ -34,12 +34,12 @@ See docs/lib/content/configuring-npm/npmrc.md for the full specification of per-
  test/lib/utils/publish-config.js              |   26 +
  test/lib/utils/token-helper.js                |  860 ++++++++++
  workspaces/config/lib/definitions/index.js    |    8 +
- workspaces/config/lib/index.js                |  533 +++++-
+ workspaces/config/lib/index.js                |  541 +++++-
  workspaces/config/lib/set-envs.js             |   55 +-
  workspaces/config/test/helper-route-export.js |  172 ++
- workspaces/config/test/index.js               | 1456 ++++++++++++++++-
+ workspaces/config/test/index.js               | 1505 ++++++++++++++++-
  workspaces/config/test/set-envs.js            |  132 ++
- 33 files changed, 4433 insertions(+), 18 deletions(-)
+ 33 files changed, 4490 insertions(+), 18 deletions(-)
  create mode 100644 lib/utils/publish-config.js
  create mode 100644 lib/utils/token-helper.js
  create mode 100755 test/fixtures/token-helper/helper
@@ -2538,7 +2538,7 @@ index b5b63bf..05176fc 100644
  ]
  
 diff --git a/workspaces/config/lib/index.js b/workspaces/config/lib/index.js
-index 37dfecf..64b4d83 100644
+index 37dfecf..cdd0dee 100644
 --- a/workspaces/config/lib/index.js
 +++ b/workspaces/config/lib/index.js
 @@ -4,7 +4,8 @@ const ini = require('ini')
@@ -2761,7 +2761,7 @@ index 37dfecf..64b4d83 100644
        return this.#loadFile(projectFile, 'project')
      } else {
        this.data.get('project').source = '(same as "user" config, ignored)'
-@@ -858,11 +1016,351 @@ class Config {
+@@ -858,11 +1016,359 @@ class Config {
    }
  
    loadUserConfig () {
@@ -2943,14 +2943,22 @@ index 37dfecf..64b4d83 100644
 +      return typeof value === 'string' &&
 +        ![defaults[key], userOwn(key)].includes(resolve(value))
 +    }
-+    // A selector key or path that consumes an environment value can become
-+    // active only in a child. Home references keep their user-owned meaning;
-+    // other values are env choices unless the exact inherited file was accepted.
++    // A selector key or path that consumes an environment value, or a relative
++    // global path resolved against the current directory, can lie inside a
++    // repository and become active only in a child. Home references keep their
++    // user-owned meaning; other values are checked unless the exact inherited
++    // helper file was already accepted.
++    const isCwdRelative = value => {
++      const expanded = envReplace(value.trim(), this.env)
++      const homePattern = this.platform === 'win32' ? /^~(\/|\\)/ : /^~\//
++      return !isAbsolute(expanded) && !homePattern.test(expanded)
++    }
 +    const userEnvChoice = where === 'global' && this.#tokenHelperTrusted.has('user') &&
 +      !inherited && keys.some(key => {
 +      const entry = this.#rawConfigEntry('user', key)
 +      return entry && (usesEnvValue(entry[0], this.env, false, this.platform) ||
-+        (typeof entry[1] === 'string' && usesEnvValue(entry[1], this.env, true, this.platform)))
++        (typeof entry[1] === 'string' &&
++          (usesEnvValue(entry[1], this.env, true, this.platform) || isCwdRelative(entry[1]))))
 +    })
 +    // PREFIX and DESTDIR (Unix) move the default global prefix: loadGlobalPrefix
 +    const chosen = userEnvChoice || keys.some(key => ['cli', 'env'].some(layer => set(key, layer))) ||
@@ -3114,7 +3122,7 @@ index 37dfecf..64b4d83 100644
    }
  
    async save (where) {
-@@ -956,7 +1454,7 @@ class Config {
+@@ -956,7 +1462,7 @@ class Config {
    }
  
    // this has to be a bit more complicated to support legacy data of all forms
@@ -3123,7 +3131,7 @@ index 37dfecf..64b4d83 100644
      const nerfed = nerfDart(uri)
      const creds = {}
  
-@@ -976,6 +1474,33 @@ class Config {
+@@ -976,6 +1482,33 @@ class Config {
        // cert/key may be used in conjunction with other credentials, thus no `return`
      }
  
@@ -3428,7 +3436,7 @@ index 0000000..f4a9660
 +  }
 +})
 diff --git a/workspaces/config/test/index.js b/workspaces/config/test/index.js
-index 9f83d98..47ef940 100644
+index 9f83d98..1f2c258 100644
 --- a/workspaces/config/test/index.js
 +++ b/workspaces/config/test/index.js
 @@ -2,8 +2,9 @@ const t = require('tap')
@@ -3442,7 +3450,7 @@ index 9f83d98..47ef940 100644
  
  // when running with `npm test` it adds environment variables that
  // mess with the things we expect here, so delete all of those.
-@@ -2468,3 +2469,1456 @@ t.test('global-ignore-file follows an explicit override', async t => {
+@@ -2468,3 +2469,1505 @@ t.test('global-ignore-file follows an explicit override', async t => {
      'cli override wins over computed default'
    )
  })
@@ -3844,6 +3852,55 @@ index 9f83d98..47ef940 100644
 +  })
 +  t.equal(helperIn(optional.config.flat, '//h.registry/'), HELPER,
 +    'a missing optional variable consumes no environment value')
++})
++
++t.test('a relative globalconfig= or prefix= in a trusted user file applies the helper location rule', async t => {
++  for (const [key, relPath] of [
++    ['globalconfig', '<relative>/project/ci.npmrc'],
++    ['prefix', '<relative>/project/sub'],
++  ]) {
++    const inside = await loadHelperConfig(t, {
++      home: 'home',
++      files: false,
++      user: `${key}=${relPath}\n`,
++      sub: `//h.registry/:tokenHelper=${HELPER}\n`,
++    })
++    t.equal(helperIn(inside.config.flat, '//h.registry/'), undefined,
++      `${key} resolving inside a repository is refused`)
++    t.same(inside.config.tokenHelperUntrusted, ['global'],
++      `${key} inside a repository marks global untrusted for children`)
++    t.notOk(inside.config.env.npm_config_token_helper_globalconfig,
++      `${key} inside a repository exports no helper globalconfig marker`)
++  }
++
++  const outside = await loadHelperConfig(t, {
++    home: 'home',
++    files: false,
++    user: 'globalconfig=<relative>/home/rel.npmrc\n',
++    tree: { home: { '.npmrc': 'globalconfig=<relative>/home/rel.npmrc\n', 'rel.npmrc': `//h.registry/:tokenHelper=${HELPER}\n` } },
++  })
++  t.equal(helperIn(outside.config.flat, '//h.registry/'), HELPER,
++    'a relative globalconfig outside any repository stays trusted')
++  t.equal(outside.config.env.npm_config_token_helper_globalconfig,
++    join(outside.path, 'home', 'rel.npmrc'),
++    'and exports its resolved file to children')
++
++  for (const [platform, tilde] of [['linux', '~/tools/etc/npmrc'], ['win32', '~\\tools\\etc\\npmrc']]) {
++    const homeRel = await loadHelperConfig(t, {
++      platform,
++      home: 'home',
++      files: false,
++      user: `globalconfig=${tilde}\n`,
++      tree: {
++        home: {
++          '.npmrc': `globalconfig=${tilde}\n`,
++          tools: { '.git': 'gitdir: elsewhere', etc: { npmrc: `//h.registry/:tokenHelper=${HELPER}\n` } },
++        },
++      },
++    })
++    t.equal(helperIn(homeRel.config.flat, '//h.registry/'), HELPER,
++      `tilde home path on ${platform} keeps user-owned meaning`)
++  }
 +})
 +
 +t.test('environment-materialized user selector values apply the helper location rule', async t => {
@@ -5043,7 +5100,7 @@ index 9426265..b7a3631 100644
 2.52.0.windows.1
 
 
-From 3847bb8cc55bada003751d008c7dd309a6cea74a Mon Sep 17 00:00:00 2001
+From 6a2cd880cd6f7e989dea6763c5e015f67eb0039b Mon Sep 17 00:00:00 2001
 From: Filyus <filyus@filyus.ru>
 Date: Fri, 20 Nov 2026 19:29:08 +0500
 Subject: [PATCH 2/2] feat: explain a tokenHelper in profile, on a 401 and when

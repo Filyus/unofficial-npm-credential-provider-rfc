@@ -1299,6 +1299,25 @@ const main = async () => {
       }
     }
 
+    // A relative globalconfig= or prefix= in the user's own file that resolves
+    // inside the repository (such as ./g.npmrc or ./pfx) is subject to the
+    // location rule and must not trust a helper committed in the checkout.
+    for (const [name, userLine, globalFile] of [
+      ['rel-globalconfig-in-repo', 'globalconfig=./g.npmrc', 'g.npmrc'],
+      ['rel-prefix-in-repo', 'prefix=./pfx', 'pfx/etc/npmrc'],
+    ]) {
+      const marked = markedHelper(name)
+      const r = await run(name, {
+        user: `${userLine}\n`,
+        globalconfigFlag: false,
+        files: { [globalFile]: marked.line },
+      })
+      relRuns.push(r)
+      expect(r, `${name}: a relative global file resolving inside the repository is refused and its helper is not run`,
+        !r.failed && r.requests.length > 0 && auths(r).join() === '-' && !marked.ran() &&
+        r.notices.some(l => l.includes('lies inside') && l.includes('which holds package.json')))
+    }
+
     // A hung helper with a child: npm waits for its deadline, kills the tree,
     // and exits (U17; pass 1 left tree killing "never checked" — task 542
     // covers it in e2e)
