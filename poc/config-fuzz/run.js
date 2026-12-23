@@ -207,13 +207,13 @@ async function runInvariantSeed (seed, tempRoot) {
   const { platform, userLines, projLines, selKind, baseEnv, baseArgv } = buildLayout(dir, rng, { allowHelpers: true })
 
   const parent = await loadGen(patched, dir, { platform, cwd: path.join(dir, 'repo'), env: baseEnv, argv: baseArgv })
-  if (parent.aborted) return
+  if (parent.aborted) return 'parent'
   const childEnv = { ...parent.config.env, INIT_CWD: path.join(dir, 'repo'), PWD: path.join(dir, 'repo') }
   const child = await loadGen(patched, dir, { platform, cwd: path.join(dir, 'repo', 'sub'), env: childEnv, argv: [] })
-  if (child.aborted) return
+  if (child.aborted) return 'child'
   const grandEnv = { ...child.config.env, INIT_CWD: path.join(dir, 'repo'), PWD: path.join(dir, 'repo') }
   const grandchild = await loadGen(patched, dir, { platform, cwd: path.join(dir, 'clone'), env: grandEnv, argv: [] })
-  if (grandchild.aborted) return
+  if (grandchild.aborted) return 'grandchild'
 
   for (const [label, res] of [['parent', parent], ['child', child], ['grandchild', grandchild]]) {
     const h = res.config.flat.tokenHelpers?.['//h.registry/']
@@ -242,6 +242,7 @@ async function runInvariantSeed (seed, tempRoot) {
       }
     }
   }
+  return 'completed'
 }
 
 async function runNoHelperParitySeed (seed, tempRoot) {
@@ -252,31 +253,37 @@ async function runNoHelperParitySeed (seed, tempRoot) {
   const pRes = await loadGen(patched, dir, { platform, cwd: path.join(dir, 'repo'), env: baseEnv, argv: baseArgv })
   const bRes = await loadGen(baseline, dir, { platform, cwd: path.join(dir, 'repo'), env: baseEnv, argv: baseArgv })
   assert.equal(Boolean(pRes.aborted), Boolean(bRes.aborted), `parity seed ${seed}: aborted mismatch`)
-  if (pRes.aborted) return
+  if (pRes.aborted) return false
 
   assert.deepEqual(stripHelperFlat(pRes.config.flat), stripHelperFlat(bRes.config.flat), `parity seed ${seed} (${platform}): flat mismatch`)
   assert.deepEqual(stripHelperEnv(pRes.config.env), stripHelperEnv(bRes.config.env), `parity seed ${seed} (${platform}): env mismatch`)
+  return true
 }
 
 async function main () {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'npm-config-fuzz-'))
   const deadline = seconds ? Date.now() + seconds * 1000 : Infinity
   let ran = 0
-  let parityRan = 0
+  const multi = { parent: 0, child: 0, grandchild: 0, completed: 0 }
+  let parityCompleted = 0
   try {
     for (let i = 0; i < maxSeeds && Date.now() < deadline; i++) {
       const seed = startSeed + i
-      await runInvariantSeed(seed, tempRoot)
+      const result = await runInvariantSeed(seed, tempRoot)
+      multi[result]++
       ran++
-      if (baseline) {
-        await runNoHelperParitySeed(seed, tempRoot)
-        parityRan++
+      if (baseline && await runNoHelperParitySeed(seed, tempRoot)) {
+        parityCompleted++
       }
     }
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true })
   }
-  console.log(`config-fuzz PASS: ${ran} multi-gen invariant seeds` + (baseline ? `, ${parityRan} no-helper parity seeds` : ''))
+  console.log(`config-fuzz PASS: ${ran} seeds, multi-gen completed=${multi.completed}, ` +
+    `aborted parent=${multi.parent} child=${multi.child} grandchild=${multi.grandchild}`)
+  if (baseline) {
+    console.log(`parity status=${ran}, flat/env completed=${parityCompleted}, aborted=${ran - parityCompleted}`)
+  }
 }
 
 main().catch(err => {

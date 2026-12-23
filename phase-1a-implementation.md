@@ -388,6 +388,8 @@ What the end-to-end run checks:
 
 The [CI workflow](.github/workflows/prototype.yml) runs all of it on macOS, Linux and Windows, with Node 22.22.2, 24.15.0 and 26.x, except the comparison of every npm/cli suite with and without the prototype, which runs on Ubuntu and Windows with Node 24; on 26.x the prototype's own code runs with deprecations as errors.
 
+For a separate local check, run `node poc/config-fuzz/run.js <patched-cli> --base <base-cli> --seeds 500` with both CLI trees prepared. The [Config fuzzer](poc/config-fuzz/run.js) reports how many layouts reached all three generations and where the others stopped on a double load. Without helpers it compares the load status for every layout and compares flattened config and environment only when both trees loaded. The [counter test](poc/config-fuzz/run.test.js) runs with `node --test poc/config-fuzz/run.test.js`.
+
 Retired with the split, and kept on `phase-1-hardened`: the 2048-combination config matrix, the trust fuzzer and the spelling fuzzer, the probes for containment by device and inode (letter case, Unicode forms, linked temp directories, FAT32 volumes), and the end-to-end checks for redirect hops, error responses and the cache. Phase 1a's location rule looks for a mark in each directory from the file's real path up and compares no identities, so the spellings those probes tried (case, Unicode forms, `\..\`) have no effect on it: a mark is looked up by path, which every spelling serves. The 1b checks return with 1b.
 
 A test that cannot make a link (a file outside the project that links to one inside it) skips itself, and tap counts a skip as a pass. The workflow therefore fails on Linux and macOS, where links can be made, if tap reports any skip in the config tests.
