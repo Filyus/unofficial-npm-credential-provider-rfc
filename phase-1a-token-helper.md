@@ -14,7 +14,7 @@ A helper's credential is looked up like a stored `_authToken` for the same regis
 
 - It is not sent over plain `http:` except to this machine (`localhost`, `127.0.0.0/8`, `[::1]`), and not over a route a project's config chose: `ca`, `cafile` or `strict-ssl=false`, and, for an `http:` request, `proxy` or `https-proxy`. The helper is not run, and the request fails with `ETOKENHELPER`.
 - It fails closed, before the HTTP cache: a failing helper, or one refused for those reasons, fails the request even when the cache could have answered it. The route is checked for every request and a refusal is never cached; a helper's own failure is kept for the process, like its success.
-- A credential for this run, on the command line or in the environment (and the OIDC token of a trusted publish), is used instead of the helper; one stored in a file is not.
+- A credential supplied on the command line or in the environment disables the helper for that key. The same applies to an OIDC token for trusted publishing. npm then uses its usual credential selection.
 
 What Phase 1a does not do is change how any credential, a stored token's as much as a helper's, travels once it is sent: redirects, the HTTP cache index, error responses, the rules for stored tokens. That is the separate proposal [Phase 1b](phase-1b-credential-hardening.md), and [the Limit rows](#which-requests-get-the-credential) say which differences remain until it lands.
 
@@ -118,7 +118,7 @@ A helper or provider is a program npm runs, so only the user and the machine's o
 | **When** | Lazily, once per registry and helper per npm process |
 | **Output** | One line: a raw token is sent as `Bearer <token>`, `Scheme value` as is |
 | **Failure** | `ETOKENHELPER`; no fallback to another credential |
-| **Precedence** | Over a token stored in a file; a credential for this run (command line, environment, an OIDC token) over the helper |
+| **Precedence** | A token in a file alone yields to the helper. A credential for this run disables the helper for that key and leaves ordinary credential selection unchanged. |
 | **Route** | Not over plain `http:` except to this machine, not over a CA or `strict-ssl=false` a project chose, nor a proxy it chose for an `http:` request; refused before the helper runs |
 
 ### Where it may be set
@@ -260,8 +260,8 @@ What it leaves to [Phase 1b](phase-1b-credential-hardening.md) is what happens t
 | Situation | Behaviour |
 |---|---|
 | A helper and a credential stored in a file for the same registry key | The helper is used; npm warns once per registry, naming the `_authToken` it ignores. A token stored under a longer key than the helper's, such as the path of a package's registry, is the more specific credential and wins |
-| A credential for the same key given on the command line or in the environment (`_authToken`, `_auth`, or `username` with `_password`) | That credential is used, the helper is not run, and npm warns once per registry, naming the key. The user wrote it for this run; one in a file does not win. It then travels as a stored token does |
-| OIDC trusted publishing in use | The OIDC token is a credential for this run: it is set in the command-line layer, so the rule above makes it win, with no separate mask |
+| A credential for the same key given on the command line or in the environment (`_authToken`, `_auth`, or `username` with `_password`) | npm skips the helper for that key and warns once per registry, naming the key. `npm-registry-fetch` keeps its ordinary choice. For example, a stored `_authToken` on the same key can take precedence over `_auth` supplied on the command line. A more specific client certificate and key can leave the request without an `Authorization` header |
+| OIDC trusted publishing in use | The OIDC token is set in the command-line layer, so it disables the helper for that key without a separate mask |
 | A request over plain `http:` to a host that is not this machine, or over a route a project chose | `ETOKENHELPER`, and the helper is not run ([Which requests get the credential](#which-requests-get-the-credential)) |
 | The weekly check for a newer npm, which any command may start | Asks no helper: its request for the public `npm` package carries no credential from one |
 | `publish`, `whoami`, `get-identity` (which `access list packages` also uses to check for a login) | A configured helper counts as being logged in |
@@ -303,7 +303,7 @@ The two agree on an absolute path with no spaces and no arguments that prints a 
 
 - **No unscoped form:** a project `.npmrc` may set `registry=`, so "the default registry" is partly chosen by the repository, and the helper's credential would follow it to another host. This is why npm 9 made an unscoped `_authToken` an error. pnpm 12 closes the same hole by pinning the key to the registry declared in the same file, but falls back to registry.npmjs.org when the file declares none, which sends a corporate helper's token to the public registry, and pnpm has deprecated the form; pnpm 11 ignores it. The scoped key works in all of them.
 - **No plain `http:` and no project-chosen route:** a helper mints a fresh, often broad token for each process, and a repository's `.npmrc` can name a proxy or a CA, so sending it in the clear, through a proxy that sees the request, or past a CA the repository chose would hand it the credential. pnpm 12.19.0 sent a helper's credential through a project HTTP proxy and accepted a project CA in local runs ([sources.md](sources.md#external-facts)).
-- **A credential for this run beats the helper:** one on the command line or in the environment is the user's choice for this run, unlike a token left in a file, which a user who set up a helper has usually forgotten.
+- **A credential for this run disables the helper.** A credential on the command line or in the environment leaves the choice among ordinary credentials to npm. A token left in a file alone lets the helper run.
 - **No bare names, ever:** a bare name would be looked up on a `PATH` that npm extends with the project's `node_modules/.bin` when it runs inside a script, which would let a dependency choose the helper.
 - **No arguments:** pnpm documents the value as an absolute path with no arguments, so this costs no documented pnpm setup; a command that needs arguments goes in a two-line script, or in Phase 2's `credentialProvider`, whose value is an argument list.
 - **No per-scope helpers:** one helper per registry is what Phase 1a offers; telling scopes apart is what Phase 2's request context is for.
