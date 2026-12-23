@@ -2,8 +2,6 @@
 
 [Implementation](../../phase-1a-implementation.md) · [Test setup](../testing.md)
 
-Commands run from the repository root unless specified otherwise.
-
 ## How it is checked
 
 ### Coverage

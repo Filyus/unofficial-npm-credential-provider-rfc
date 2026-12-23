@@ -2,6 +2,10 @@
 
 An independent proposal for letting npm get registry credentials from a user-configured program at the moment it needs them, instead of reading a long-lived secret from `.npmrc` or the environment. It builds on the [npm/rfcs#850](https://github.com/npm/rfcs/pull/850) discussion and answers [npm/cli#8141](https://github.com/npm/cli/issues/8141). It is not an accepted npm RFC.
 
+<a name="phase-1a-tokenhelper"></a>
+<a name="phase-1b-credential-hardening"></a>
+<a name="phase-2-credential-provider-protocol"></a>
+
 ## Roadmap
 
 | Phase | Proposal | Implementation status |
@@ -16,11 +20,13 @@ Start with the [trust boundary](phase-1a-token-helper.md#trust) and [request rul
 
 Review the [fetch callback](phase-1a-implementation.md#1-npm-registry-fetch-optsgetauthorization) first. The [CLI integration](phase-1a-implementation.md#2-npmcli-the-token-helper) needs its release. The [CLI follow-up](phase-1a-implementation.md#3-npmcli-the-profile-guard-the-401-hint-and-the-runners-diagnostics) covers profile handling and diagnostics. See the [prototype patches](poc/patches), [rule-to-test map](phase-1a-implementation.md#rule-by-rule) and [verification guide](docs/checks/phase-1a.md#reproducing-the-checks).
 
-Phase 1a can ship independently of 1b. Phase 2 uses the Phase 1a fetch callback. Phase 1b proposes warning by default, with `strict-credentials` opt-in until the next major. Phase 2 applies only where a user has configured a provider.
+Phase 1a can ship independently of 1b. Phase 2 uses the Phase 1a fetch callback. Phase 1b proposes warnings when `strict-credentials` would change a request. The setting would be opt-in until the next major, when it would become the default. Phase 2 applies only where a user has configured a provider.
 
 ## Running the checks
 
 See [setup, commands and skip conditions](docs/testing.md#running-the-checks). The [review index](docs/audits/README.md) links to each phase's audit history and check results.
+
+<a name="shared-material"></a>
 
 ## Examples and sources
 
