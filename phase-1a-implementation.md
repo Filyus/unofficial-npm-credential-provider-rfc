@@ -624,6 +624,13 @@ Not pinned, because it cannot be reproduced now: the counts and what a round fou
 - **Test reporting.** In `e302f29` the Config fuzzer reports early stops separately. Of seeds 1–500 on Windows, 387 completed three generations. All 500 no-helper load statuses matched the base, including 102 paired stops. The remaining 398 layouts also matched on flattened config and environment.
 - **CI on `e302f29`.** Prototype run `51243804572` passed 11 jobs and conformance run `51243804569` passed six. The two comparisons of 17 CLI suites reported zero regressions. On Windows, Arborist's `test/arborist/rebuild.js` and `test/arborist/reify.js` failed on both trees. Python skipped the prototype and local reference-copy checks in CI. Both ran successfully locally.
 
+#### Pass 14
+
+- **Scope.** Two independent reviewers tested Config and the runner with the fetch library on Windows, Node 24.21.0. A third reviewer checked the stdout contract separately. The judge reproduced both disputed behaviours in nine paired checks against the base implementations. The inputs were RFC `0ae04fb`, CLI `9c9563c` and fetch `2dc6788`.
+- **Result.** CLEAN at the single-round severity threshold, with no HIGH or MED and two LOW documentation findings. Pass 13 remains partial. This result alone does not establish consecutive clean rounds or freeze Phase 1a.
+- **Corrections.** An explicit child selector disables the helper marker, while ordinary npm selection can retain the exported global file (`331931d`). A credential for the run suppresses the helper for its key and leaves ordinary credential selection unchanged (`848b3ba`). Both behaviours matched the controls. Neither prototype patch changed.
+- **Limits.** The local registry run with TLS passed 189 checks. The four Windows Config skips covered two symbolic-link cases, a pipe and Unix `DESTDIR`. The end-to-end run excluded Unix `DESTDIR` and a listener outside loopback. This round did not repeat the cross-platform CI matrix.
+
 #### Fuzz notes
 
 - The pre-split prototype hid the helper's own token only as it is at first, so a token with a quote, a backslash or a character a URL escapes got through when the helper echoed it as JSON, inside a shell's quotes (`set -x`) or percent-encoded. 1a does not hide those forms: they are what a helper that encodes on purpose does, and the Limits row says so.
