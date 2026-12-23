@@ -116,7 +116,7 @@ A short-lived token in `.npmrc` goes stale and install scripts can read it. A he
 ## Running the helper
 
 - The runner takes one absolute path with no arguments. Its diagnostics never show a value that is not an existing file. On Windows `cmd.exe` runs `.cmd` and `.bat` files. npm refuses a percent sign in those paths before the shell can expand it.
-- The helper starts in its own directory with stdin closed, subject to the Windows UNC exception. It has 60 seconds and 1 MiB per stream. npm removes `npm_config_*`, restores the user's original `NODE_OPTIONS` and strips directories npm prepended to `PATH` for scripts.
+- The helper starts in its own directory with stdin closed, subject to the Windows UNC exception. It has 60 seconds and 1 MiB per stream. npm removes `npm_config_*` and strips directories it prepended to `PATH` for scripts. It passes on the original `NODE_OPTIONS` only if it was set and differed from `npm_config_node_options` when npm started.
 - npm caches success and failure per registry key and helper path for the process. The weekly update check skips helpers. `ETOKENHELPER` reports a failed helper's status without quoting its output. npm tries no other credential.
 - `publish`, `whoami` and `get-identity` recognise a helper as a login, including matching ancestor and endpoint keys. `login` refuses and `logout` explains. `guardAccountRequests` refuses endpoint-specific helpers before they run.
 
