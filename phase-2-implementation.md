@@ -22,7 +22,7 @@ The text is the proposal document itself, and nothing else is submitted with it.
 - **Size.** 1012 lines of Markdown (`phase-2-credential-provider.md`, counted on 2026-10-23).
 - **Proposal rules it carries.** All of them: the document is the proposal. The rules are held by the schema, the policy, the generated vectors, the Python model and the Rust pair, which the RFC links as its [conformance material](phase-2-credential-provider.md#implementation).
 - **Tests that pin it.** The rows of [Rule by rule](#rule-by-rule) with Submission 1: the schema, the policy and its generated files, the vectors, and the reference providers. The rows with Submission 3 are what the Python model and the Rust client pin of the client's side.
-- **How to try it.** `node examples/providers/run.js` runs every reference provider against the transcripts of its example; the commands in the [README](README.md#running-the-checks) run the rest.
+- **How to try it.** `node examples/providers/run.js` runs every reference provider against the transcripts of its example; the commands in the [test setup](docs/testing.md#running-the-checks) run the rest.
 - **Before it is opened.** The document links this repository's files (the schema, the vectors, the examples, Phase 1a) relatively; they are made absolute when it is copied to npm/rfcs, which takes one file.
 
 #### Pull request text
@@ -218,7 +218,7 @@ The artifacts, each held against the policy:
 | [examples/providers](examples/providers) | Nine reference providers, each run against the transcripts of its example, and fuzzed with random and hostile sessions |
 | [examples/providers/live](examples/providers/live) | The Verdaccio and GitLab providers run against a real Verdaccio and a real GitLab CE |
 
-Prerequisites and the commands that run all of it are in the [README](README.md#running-the-checks).
+Prerequisites and the commands that run all of it are in the [test setup](docs/testing.md#running-the-checks).
 
 ### CI
 

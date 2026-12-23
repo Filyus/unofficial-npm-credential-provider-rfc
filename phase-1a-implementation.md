@@ -1,6 +1,11 @@
 # Phase 1a implementation
 
-How the `tokenHelper` prototype described in [Phase 1a](phase-1a-token-helper.md) is built, what is submitted upstream and how it was checked. [Submissions](#submissions) lists the prototype submissions and the text of each pull request. [Rule by rule](#rule-by-rule) maps each statement in Phase 1a to the submission that carries it and to the test or source behind it. [How it is checked](#how-it-is-checked) says how to run it all, and [sources.md](sources.md) holds what the RFC says about npm, pnpm and others.
+This page describes the [Phase 1a token helper prototype](phase-1a-token-helper.md).
+
+- [Submissions](#submissions) gives the PR order and draft text.
+- [Rule by rule](#rule-by-rule) maps each rule to its submission and test.
+- [Verification](docs/checks/phase-1a.md) gives the build and test commands.
+- [Sources](sources.md) records claims about npm, pnpm and other projects.
 
 The earlier, hardened prototype also did what [Phase 1b](phase-1b-credential-hardening.md) now describes for every credential (transport, `http:`, redirects, the HTTP cache index, error responses) and located files by device and inode. It is kept on the branches `token-helper-hardened` of npm-registry-fetch and npm/cli and `phase-1-hardened` of this repository. 1b grows from them ([its implementation notes](phase-1b-implementation.md)), and nothing below is claimed about those parts.
 
