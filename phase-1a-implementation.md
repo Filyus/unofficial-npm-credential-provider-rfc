@@ -615,7 +615,14 @@ Not pinned, because it cannot be reproduced now: the counts and what a round fou
 - **Critic 1 — CLEAN (0 HIGH, 0 MED).** Confirmed `isCwdRelative`, parent/child/grandchild marker export and spoofing resistance, and `linux`/`win32` config parity. Noted Windows root-relative `\...`/`/...` matches `path.win32.isAbsolute` (same threat boundary as an explicit absolute path in trusted `~/.npmrc`), `user` `globalconfig=` setter precedence, and `prefix[]` `TypeError` failing closed.
 - **Critic 2 — CLEAN (0 HIGH, 0 MED; 2 LOW).** Found no credential leaks across `_logs`, `--json`, stdout/stderr, `.npmrc`, or spawned helper env, and no account-guard bypasses. Two LOW diagnostics noted: a 401 on a same-host tarball fetched via `@scope:registry` falls back to the `npm login` hint when main `registry` has no helper, and `npm publish --dry-run` suppresses `ETOKENHELPER` inside `Publish.#registryVersions` without running the helper or sending requests.
 - **Test-only CI fix (`3fa93c4` / `9c9563c`).** Cross-OS CI (`prototype` on Ubuntu/macOS and `retired` `child-env-equals-project`) flagged the new `win32` tilde unit test (`~\tools\etc\npmrc`) because POSIX `path.resolve` treats internal `\` as literal filename characters; replaced with `prefix=~\tools` in `workspaces/config/test/index.js` with zero `lib/` changes.
-- **Convergence.** Pass 12 is **CLEAN** (**1 of 2** clean passes toward freeze). One more clean pass (Pass 13) is required before Phase 1a can freeze.
+- **Convergence.** Pass 12 was the first clean pass in its series. The phase remains open.
+
+#### Pass 13
+
+- **Result.** Partial. Two reviewers checked the documented behaviour against existing tests and ran the relevant suites. An independent judge reviewed their evidence. No product regression was confirmed in that sample. The review did not cover the full scenario matrix or independently assess new scenarios under the charter. This pass earns no clean-round credit.
+- **Local checks.** On Windows with Node 24.21.0, 12 Config files ran with four skips, and the 13 CLI and seven fetch files passed all 298 top-level TAP checks. Applying both RFC patches to their bases reproduced the Git trees of `9c9563c` and `2dc6788`. The local registry run with TLS passed 189 checks both with and without CI mode. With CI mode off, the registry saw an update check in 108 of 112 runs.
+- **Test reporting.** In `e302f29` the Config fuzzer reports early stops separately. Of seeds 1–500 on Windows, 387 completed three generations. All 500 no-helper load statuses matched the base, including 102 paired stops. The remaining 398 layouts also matched on flattened config and environment.
+- **CI on `e302f29`.** Prototype run `51243804572` passed 11 jobs and conformance run `51243804569` passed six. The two comparisons of 17 CLI suites reported zero regressions. On Windows, Arborist's `test/arborist/rebuild.js` and `test/arborist/reify.js` failed on both trees. Python skipped the prototype and local reference-copy checks in CI. Both ran successfully locally.
 
 #### Fuzz notes
 
