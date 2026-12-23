@@ -10,13 +10,13 @@
 
 npm gains `//<registry>/:tokenHelper`, pnpm's setting of the same name: an executable at an absolute path prints a token, and npm sends it as the `Authorization` header for that registry. It is what [npm/cli#8141](https://github.com/npm/cli/issues/8141) asks for, and one helper serves both package managers where it prints a Bearer token for an `https:` registry and its path has no spaces, `$`, `%` or quotes. It is configured only in user-level or global npm config ([Trust](#trust)) and changes nothing for a user who has not configured it.
 
-A helper's credential is looked up like a stored `_authToken` for the same registry key, but it is not the same thing, and Phase 1a does not pretend it is. A helper mints a fresh token on demand, often a broad one (`gh auth token` carries `repo`), where a stored token is a file's one value that the user has already accepted leaving on disk. So the route of a helper's credential is stricter than a stored token's:
+npm looks up a helper under the same registry key it would use for a stored `_authToken`. A helper can mint a fresh, broadly scoped credential on demand. For example, `gh auth token` carries `repo`. Phase 1a applies these additional rules to helper credentials:
 
 - It is not sent over plain `http:` except to this machine (`localhost`, `127.0.0.0/8`, `[::1]`), and not over a route a project's config chose: `ca`, `cafile` or `strict-ssl=false`, and, for an `http:` request, `proxy` or `https-proxy`. The helper is not run, and the request fails with `ETOKENHELPER`.
 - It fails closed, before the HTTP cache: a failing helper, or one refused for those reasons, fails the request even when the cache could have answered it. The route is checked for every request and a refusal is never cached; a helper's own failure is kept for the process, like its success.
 - A credential supplied on the command line or in the environment disables the helper for that key. The same applies to an OIDC token for trusted publishing. npm then uses its usual credential selection.
 
-What Phase 1a does not do is change how any credential, a stored token's as much as a helper's, travels once it is sent: redirects, the HTTP cache index, error responses, the rules for stored tokens. That is the separate proposal [Phase 1b](phase-1b-credential-hardening.md), and [the Limit rows](#which-requests-get-the-credential) say which differences remain until it lands.
+Redirects, the HTTP cache index, error responses and stored-token handling keep their current behaviour in Phase 1a. The proposal for those changes is [Phase 1b](phase-1b-credential-hardening.md), and [the Limit rows](#which-requests-get-the-credential) say which differences remain until it lands.
 
 A helper learns nothing about the request, cannot say how long its token lives and is not told when the registry rejects it; [Phase 2](phase-2-credential-provider.md) adds a protocol for that, configured and trusted the same way.
 
@@ -34,7 +34,7 @@ A helper learns nothing about the request, cannot say how long its token lives a
 - read the vendor CLI's own store (the `gh`, `gcloud`, `aws` or `az` config and token caches), which holds what the helper prints;
 - read an OS keychain item that the helper's script reads. Other processes of the same user can read a keychain on Linux and Windows, and on macOS an item that a `node` binary created, since any script run by that binary is the application that created it.
 
-The trust rule ([Trust](#trust)) and the location rule ([Where it may be set](#where-it-may-be-set)) are therefore repository isolation: they keep what a repository wrote from choosing a helper or its route. They are not protection from a compromised account, and no rule here is meant to be.
+The [trust rule](#trust) and [location rule](#where-it-may-be-set) govern which configuration may select the helper or its route.
 
 **In CI** the credential is usually ambient, and a helper over it adds a short-lived token and a check of where npm sends it, nothing against code in the job. [Phase 2's CI section](phase-2-credential-provider.md#in-ci) says what protects there.
 
