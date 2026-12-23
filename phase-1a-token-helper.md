@@ -16,7 +16,7 @@ npm looks up a helper under the same registry key it would use for a stored `_au
 - It fails closed, before the HTTP cache: a failing helper, or one refused for those reasons, fails the request even when the cache could have answered it. The route is checked for every request and a refusal is never cached; a helper's own failure is kept for the process, like its success.
 - A credential supplied on the command line or in the environment disables the helper for that key. The same applies to an OIDC token for trusted publishing. npm then uses its usual credential selection.
 
-Redirects, the HTTP cache index, error responses and stored-token handling keep their current behaviour in Phase 1a. The proposal for those changes is [Phase 1b](phase-1b-credential-hardening.md), and [the Limit rows](#which-requests-get-the-credential) say which differences remain until it lands.
+Redirects, the HTTP cache index, error responses and stored-token handling keep their current behaviour in Phase 1a. The proposal for those changes is [Phase 1b](phase-1b-credential-hardening.md), and [the limits on helper requests](#limits-on-helper-requests) say which differences remain until it lands.
 
 A helper learns nothing about the request, cannot say how long its token lives and is not told when the registry rejects it; [Phase 2](phase-2-credential-provider.md) adds a protocol for that, configured and trusted the same way.
 
@@ -48,12 +48,13 @@ npm registry authentication ends in a bearer secret stored in `.npmrc` (where `n
 
 The registries companies run next to npmjs.com already hand out short-lived credentials, and users already trust the tools that fetch them. What npm lacks is a way to ask: each tool writes the credential somewhere npm will read, to be renewed by hand.
 
-| Registry | Token lifetime | How the token reaches npm today |
-|---|---|---|
-| AWS CodeArtifact | 12 h by default, 15 min to 12 h | `aws codeartifact login --tool npm` writes it into npm's config ([docs](https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html)) |
-| Google Artifact Registry | 60 min | written into `.npmrc`, and "if your access token has expired, you must generate a new access token" ([docs](https://docs.cloud.google.com/artifact-registry/docs/nodejs/authentication)) |
-| Azure Artifacts | the PAT's lifetime | `vsts-npm-auth` writes a personal access token into the user `.npmrc` ([docs](https://learn.microsoft.com/en-us/azure/devops/artifacts/npm/npmrc?view=azure-devops)) |
-| GitLab Artifact Registry (a product of its own, not GitLab's npm package registry) | 15 min by default, 12 h at most | `glab artifact-registry login --npm` writes an `_authToken` into `~/.npmrc`, to be run again before it expires; for Docker the same command registers glab as a credential helper that fetches a fresh token on every pull. GitLab's page calls the command an experiment that is not ready for production use ([docs](https://docs.gitlab.com/cli/artifact-registry/login/)) |
+**AWS CodeArtifact.** 12 h by default, 15 min to 12 h. `aws codeartifact login --tool npm` writes it into npm's config ([docs](https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html)).
+
+**Google Artifact Registry.** 60 min. Written into `.npmrc`, and "if your access token has expired, you must generate a new access token" ([docs](https://docs.cloud.google.com/artifact-registry/docs/nodejs/authentication)).
+
+**Azure Artifacts.** The PAT's lifetime. `vsts-npm-auth` writes a personal access token into the user `.npmrc` ([docs](https://learn.microsoft.com/en-us/azure/devops/artifacts/npm/npmrc?view=azure-devops)).
+
+**GitLab Artifact Registry (a product of its own, not GitLab's npm package registry).** 15 min by default, 12 h at most. `glab artifact-registry login --npm` writes an `_authToken` into `~/.npmrc`, to be run again before it expires; for Docker the same command registers glab as a credential helper that fetches a fresh token on every pull. GitLab's page calls the command an experiment that is not ready for production use ([docs](https://docs.gitlab.com/cli/artifact-registry/login/)).
 
 What this proposal removes is the step that turns a short-lived credential into a file on disk.
 
@@ -105,10 +106,9 @@ A helper or provider is a program npm runs, so only the user and the machine's o
 
 `tokenHelper` turns a helper's output into a header the way pnpm does for a read request, so a helper at an absolute path that prints a one-line token serves both package managers, within the limits of [the comparison](#compared-with-pnpm): a Bearer token, an `https:` registry, a path without spaces, `$`, `%` or quotes. Phase 2 and pnpm do not mix for one registry. The configuration is pnpm's per-registry form:
 
-```ini
-# ~/.npmrc or global npmrc only
-//npm.corp.example.com/:tokenHelper=/usr/local/bin/corp-registry-token
-```
+**User or global npmrc only**
+
+`//npm.corp.example.com/:tokenHelper=/usr/local/bin/corp-registry-token`
 
 | | |
 |---|---|
@@ -229,7 +229,7 @@ A helper's credential is looked up as a stored `_authToken` for the same registr
 - **A route a project chose.** When `ca` or `cafile` has its value from the project layer, or `strict-ssl` is `false` there, the request is refused and the helper not run; so is `proxy` or `https-proxy`, for an `http:` request only.
   - npm sends an `http:` request to the proxy itself (a loopback one too), where the proxy sees the whole request. Over `https:` a proxy sees only a CONNECT tunnel and the credential travels inside it, so a corporate repository whose `.npmrc` names a proxy keeps working for an `https:` registry; a `ca` beside it still refuses.
   - The message names each key and the file it comes from, and the remedy: remove it from the project's `.npmrc` or `publishConfig`, or set it on the command line, which overrides project config. The same settings from the user or global file, the command line or the defaults are the user's own.
-  - `noproxy` and `local-address` are not in this list (see the Limit rows).
+  - `noproxy` and `local-address` are not in this list (see [limits on helper requests](#limits-on-helper-requests)).
 - **The project layer.** For these keys the project layer is the project `.npmrc`; a user or global file that the location rule did not trust, that is, one whose path the command line or the environment chose inside a project (GitLab's `NPM_CONFIG_USERCONFIG=$CI_PROJECT_DIR/.npmrc`), or one that a project's `userconfig` (the user file), `globalconfig` or `prefix` (the global file) selected; and the `publishConfig` below. A `ca` in such a file refuses the helper as a `ca` in the `.npmrc` does.
 - **A child npm.** A parent npm exports its resolved config, a project's values included, to the processes it starts as `npm_config_*`, which a child reads as its own environment. When a helper is configured it also lists the route keys it took from a project in `npm_config_token_helper_project_transport`, and a child counts a listed key whose value comes from its environment as the project's, whatever directory it runs in, and lists it for its own children. A value the parent did not list is the user's, even where a `.npmrc` holds the same value, and so is one that the user gave the child on its command line.
 - **Export normalization.** Newer parents also encode the exact environment names of project-origin exports in `npm_config_token_helper_project_env`, a JSON array. Children follow normalization, expansion and last-writer precedence when those names become effective keys. This precise marker takes precedence over the older route list, including when empty; a trusted export that actually wins a name collision removes project origin. Pending aliases retain origin across intermediate children. Without a helper context or inherited metadata, normal exports are unchanged and no precise marker is added. The parent checks its current route independently, so an inactive alias does not itself refuse its helper.
@@ -239,21 +239,19 @@ A helper's credential is looked up as a stored `_authToken` for the same registr
 - **Redirects** are followed as make-fetch-happen follows them for a stored token.
 - **On disk and in errors.** The HTTP cache and error responses behave as they do for a stored token ([sources.md](sources.md#external-facts) records make-fetch-happen's `Vary` handling).
 
-What is the principle? Phase 1a refuses for a helper what npm/cli can decide before the program starts, from the URL of the request and from which layer a setting came from: plain `http:`, and the route settings a project chose.
+#### Limits on helper requests
 
-What it leaves to [Phase 1b](phase-1b-credential-hardening.md) is what happens to a credential after it is sent, which is the library's and the same for every credential: the redirect that keeps a credential for another port of the same host, the cache index that records `Authorization` when a response says `Vary: Authorization`, the redaction of an error response, `noproxy` and `local-address`, and the same rules for a stored token, which still travels over `http:` and through a project's proxy as it does today.
+**Plain HTTP.** A stored `_authToken` and pnpm’s helper can serve an `http:` registry on a network address. An npm helper can mint a fresh, broad token for each process (`gh auth token` carries `repo`), which raises the cost of sending it in cleartext. Only users of helpers face this restriction. The error directs them to `https:`, including on private networks. The [Phase 1b allowance](phase-1b-credential-hardening.md#where-a-credential-may-go) for `allow-http-credential` covers stored tokens only.
 
-| Limit | Reason | Widens when |
-|---|---|---|
-| A helper cannot serve an `http:` registry on a network address, as a stored `_authToken` and pnpm's helper still can | A helper mints a fresh token for each process, often a broad one (`gh auth token` carries `repo`), so sending it in the clear costs more than a token the user stored on purpose; the cost falls on the helper's users only, and on nobody who has none (the message says to use `https:`). [Phase 1b](phase-1b-credential-hardening.md#where-a-credential-may-go) adds a per-registry `allow-http-credential` allowance for stored tokens only, and it does not cover a helper's credential: a fresh, often broad token stays refused over non-loopback `http:` | Not 1b's allowance, which is for stored tokens by design; a helper over an `http:` registry on a private network needs that registry served over `https:` |
-| What a credential meets after it is sent is as it is for a stored token: a redirect to another port of the registry's host, the cache index, an error response that echoes the request, `noproxy` and `local-address` from a project | These are in the library and in make-fetch-happen, they are the same for every credential, and a rule in npm/cli's runner cannot reach them | [Phase 1b](phase-1b-credential-hardening.md) changes them for every credential |
+**After the request leaves npm.** npm/cli can check the original URL and where route settings came from before it runs the program. The library and make-fetch-happen handle redirects to another port on the same host, `noproxy`, `local-address`, the cache index that can record `Authorization` on `Vary: Authorization`, and errors that echo the request. These still work as for a stored credential. [Phase 1b](phase-1b-credential-hardening.md) proposes changes for every credential. A stored token can still travel over `http:` and through a project proxy.
 
-| Limit | Reason | Widens when |
-|---|---|---|
-| A non-npm tool that starts npm and exports a project's `.npmrc` keys to it as `npm_config_*` itself is not covered by the two lists, which an npm parent sets | npm cannot see what another runner exported: the child's environment looks like the user's own. No runner is known to do it | A runner is shown to export project `.npmrc` keys to npm |
-| A project's `userconfig=` that names a file with no helper hides the helper in `~/.npmrc`: the request goes without a credential, and npm prints nothing | The project's choice replaces the user file, so the helper is never read; seeing it would take a second read of the default file, and the warning for every project `userconfig=` is [Phase 1b](phase-1b-credential-hardening.md)'s | Phase 1b is adopted, or a way is found to see a hidden helper without a second read |
-| A helper in a directory that others can write is run as it is | The helper is the user's own program at a path the user chose, and a check of ownership and modes differs on every platform (ACLs on Windows, network shares) | A platform check is specified, or the helper is run through [Phase 2](phase-2-credential-provider.md)'s provider with its own trust rule |
-| A repository can make npm run the user's helper: its `registry=` or a lockfile `resolved` URL names the host whose key the helper is configured under, and the helper's credential goes to that host over `https:` or to this machine | The credential is the user's for that host: a project that points npm at it gets what the user gave that host, as with a stored `_authToken` for it, and the helper is not run for a host the user did not configure | Not [Phase 1b](phase-1b-credential-hardening.md), which limits where a credential may go and not whether a helper starts; [Phase 2](phase-2-credential-provider.md)'s provider can gate write credentials |
+**Other launchers.** An npm parent sets the two lists. If a different tool exports project `.npmrc` keys as `npm_config_*`, the child cannot distinguish them from user settings. No such runner is known. Evidence of one would warrant revisiting this limit.
+
+**Hidden user file.** A project’s `userconfig=` can replace `~/.npmrc` with a file that has no helper. npm never reads the original helper and the request can go out without a credential or a warning. Detecting this would require a second read. Revisit if a single read suffices or [Phase 1b](phase-1b-credential-hardening.md) introduces the general warning for project `userconfig=`.
+
+**Writable directories.** npm runs a user-selected helper even if others can write to the directory. An ownership check would need platform rules for cases such as Windows ACLs and network shares. A platform check or a [Phase 2](phase-2-credential-provider.md) provider with its own trust rule could change this limit.
+
+**Who can trigger a helper.** A repository can point `registry=` or a lockfile `resolved` URL at a host for which the user configured a helper. npm can then run it and send the credential to that host over `https:` or to this machine. The same host would get a stored `_authToken`. A host with no configured helper cannot trigger one. [Phase 1b](phase-1b-credential-hardening.md) limits the credential’s destination. [Phase 2](phase-2-credential-provider.md) can gate write credentials.
 
 ### Precedence and commands
 
@@ -276,30 +274,97 @@ Warnings for the unscoped, slash-less and per-scope forms name the line to write
 
 ### Compared with pnpm
 
-pnpm 12 is a Rust CLI; the TypeScript CLI is pnpm 11, which pnpm still maintains. The table names the one it means where they differ, and [sources.md](sources.md#external-facts) has the source line and the local run behind each cell, for the pnpm versions that row names.
+pnpm 12 uses a Rust CLI. pnpm still maintains the TypeScript CLI in pnpm 11. The comparison identifies differences by version. [sources.md](sources.md#external-facts) records the source lines and local checks for each version.
 
 The baseline is pnpm 11.28.6 and 12.14.0. A follow-up on 2026-11-12 read pnpm 12.19.0 and ran its project proxy and TLS cases below; its helper runner, auth lookup and helper-key parser were unchanged from 12.14.0. Other command paths were not all rerun on 12.19.0.
 
-| | pnpm | npm (this RFC) |
-|---|---|---|
-| Value | Documented as an absolute path with no arguments; the parser splits on whitespace with no quoting, refusing `$`, `%`, `"`, `'` and a backtick, so it also runs a bare name from `PATH` and cannot express a path that contains a space | One absolute path, spaces allowed, no arguments |
-| Unscoped `tokenHelper=` | pnpm 12 pins it at load to the `registry=` of the same file, or to registry.npmjs.org if the file names none, with a deprecation warning ([pnpm 11.4](https://pnpm.io/blog/releases/11.4)); pnpm 11 ignores it without a warning | Ignored with a warning naming the scoped line to write; not fatal under `strict-npmrc`; `npm config set` writes it, and the next load warns |
-| Key without a slash before the colon (`//host:tokenHelper`, as pnpm's docs show) | Accepted by both; the slash is added | Ignored with a warning naming `//host/:tokenHelper` |
-| `//<registry>/:@scope:tokenHelper` | Parsed by both: the helper serves that scope's packages (the docs show the form for `_authToken` only) | Ignored with a warning naming the per-registry key |
-| Key in project `.npmrc` | Error in both, unless the user's file has the same value; the environment form is dropped | Ignored with a warning |
-| Output | Install: `trimEnd()`, then a leading scheme (`Bearer …`, `Basic …`) is kept and anything else gets `Bearer`. Publish: pnpm 11 trims both ends, strips `Bearer` and always sends `Bearer`, so `Basic …` goes out as `Bearer Basic …`; pnpm 12 maps as for install | Trimmed at both ends, BOM removed, refused if not a valid header value; the same mapping on every request |
-| Windows `.cmd` | Through `cmd.exe` in all three paths: pnpm 11 install (Node's `shell` option), pnpm 11 publish (execa), pnpm 12 (`cmd /C`) | Through `cmd.exe`; a directory path over 258 characters and a path containing `%` are refused. pnpm's parser refuses `%` in every value; npm refuses it in `.cmd`/`.bat` paths because `cmd.exe` expands it |
-| Directory, environment, stdin | The directory pnpm runs in (the project's) and its whole environment; stdin closed | The helper's own directory; the environment without `npm_config_*` and the script `PATH` entries; stdin closed |
-| Time limit | 60 s, then the helper is killed, in pnpm 12 and in pnpm 11 install; pnpm 11 publish has none | 60 s, then SIGTERM and SIGKILL 2 s later; the whole process tree on Windows |
-| Output size and stderr | No limit set by pnpm (pnpm 12 reads to the end); stderr is dropped, except in pnpm 11 publish, which shows it as warnings | 1 MiB per stream, then `ETOKENHELPER`; stderr shown as warnings with the exact token masked when the helper fails, at `verbose` when it succeeds |
-| When it runs | pnpm 12: at the first matching request, once per registry and scope key per process. pnpm 11 install: when the client is set up, for every registry with a helper, and again at each setup. pnpm 11 publish: at each publish | At the first request to that registry, once per registry and helper per process; a failure is cached too |
-| When it fails | pnpm 11: an error, before any request. pnpm 12: logged, and the request goes out without `Authorization` | `ETOKENHELPER`, and no fallback to another credential |
-| Helper and `_authToken` for one registry | The helper wins; in pnpm 11 `publish` the `_authToken` wins and the helper does not run. OIDC wins over both in `publish` | The helper wins over one in a file, with one warning per registry naming the ignored `_authToken`; one given on the command line or in the environment wins over the helper, and OIDC is one of those |
-| Proxy, `ca`, `cafile`, `strict-ssl` from a project `.npmrc` | pnpm 12.19.0 merges project proxy and TLS settings with user credentials. Local `view` runs sent a helper's token through a project HTTP proxy and to a TLS server trusted by project `cafile` or `strict-ssl=false`. A project HTTPS CONNECT proxy, with the CA in the user file, saw no token | Refused before the helper runs, naming the key and the file (a proxy for an `http:` request only); the same settings from the command line, the environment or the user's files are used |
-| `publish` | Runs the helper since 8.14.1 ([issue 7316](https://github.com/pnpm/pnpm/issues/7316)); pnpm 11 has a path of its own for it | Runs the helper, and counts it as being logged in |
-| Registry on `http:`, or on another port | Both send the credential: the lookup key drops the scheme, and pnpm 11 falls back to the key without the port, so `//host/`'s credential also goes to `host:8080` | Refuses `http:` except to `localhost`, `127.0.0.0/8` and `[::1]`, which a stored `_authToken` is still sent over; the port is part of the key, as npm's `//host[:port]/` keys have always been, so `//host/`'s credential does not go to `host:8080`. [Phase 1b](phase-1b-credential-hardening.md) applies the `http:` rule, and the redirect rule for another port, to every credential |
+#### Paths and config
 
-The two agree on an absolute path with no spaces and no arguments that prints a one-line token, for what a request carries; around the run they differ, as the rows say. Where npm is stricter, it is for a reason particular to npm:
+**Value**
+
+- **pnpm** — Documented as an absolute path with no arguments; the parser splits on whitespace with no quoting, refusing `$`, `%`, `"`, `'` and a backtick, so it also runs a bare name from `PATH` and cannot express a path that contains a space
+- **npm (this RFC)** — One absolute path, spaces allowed, no arguments
+
+**Unscoped `tokenHelper=`**
+
+- **pnpm** — pnpm 12 pins it at load to the `registry=` of the same file, or to registry.npmjs.org if the file names none, with a deprecation warning ([pnpm 11.4](https://pnpm.io/blog/releases/11.4)); pnpm 11 ignores it without a warning
+- **npm (this RFC)** — Ignored with a warning naming the scoped line to write; not fatal under `strict-npmrc`; `npm config set` writes it, and the next load warns
+
+**Key without a slash before the colon (`//host:tokenHelper`, as pnpm's docs show)**
+
+- **pnpm** — Accepted by both; the slash is added
+- **npm (this RFC)** — Ignored with a warning naming `//host/:tokenHelper`
+
+**`//<registry>/:@scope:tokenHelper`**
+
+- **pnpm** — Parsed by both: the helper serves that scope's packages (the docs show the form for `_authToken` only)
+- **npm (this RFC)** — Ignored with a warning naming the per-registry key
+
+**Key in project `.npmrc`**
+
+- **pnpm** — Error in both, unless the user's file has the same value; the environment form is dropped
+- **npm (this RFC)** — Ignored with a warning
+
+#### Output and process behaviour
+
+**Output**
+
+- **pnpm** — Install: `trimEnd()`, then a leading scheme (`Bearer …`, `Basic …`) is kept and anything else gets `Bearer`. Publish: pnpm 11 trims both ends, strips `Bearer` and always sends `Bearer`, so `Basic …` goes out as `Bearer Basic …`; pnpm 12 maps as for install
+- **npm (this RFC)** — Trimmed at both ends, BOM removed, refused if not a valid header value; the same mapping on every request
+
+**Windows `.cmd`**
+
+- **pnpm** — Through `cmd.exe` in all three paths: pnpm 11 install (Node's `shell` option), pnpm 11 publish (execa), pnpm 12 (`cmd /C`)
+- **npm (this RFC)** — Through `cmd.exe`; a directory path over 258 characters and a path containing `%` are refused. pnpm's parser refuses `%` in every value; npm refuses it in `.cmd`/`.bat` paths because `cmd.exe` expands it
+
+**Directory, environment, stdin**
+
+- **pnpm** — The directory pnpm runs in (the project's) and its whole environment; stdin closed
+- **npm (this RFC)** — The helper's own directory; the environment without `npm_config_*` and the script `PATH` entries; stdin closed
+
+**Time limit**
+
+- **pnpm** — 60 s, then the helper is killed, in pnpm 12 and in pnpm 11 install; pnpm 11 publish has none
+- **npm (this RFC)** — 60 s, then SIGTERM and SIGKILL 2 s later; the whole process tree on Windows
+
+**Output size and stderr**
+
+- **pnpm** — No limit set by pnpm (pnpm 12 reads to the end); stderr is dropped, except in pnpm 11 publish, which shows it as warnings
+- **npm (this RFC)** — 1 MiB per stream, then `ETOKENHELPER`; stderr shown as warnings with the exact token masked when the helper fails, at `verbose` when it succeeds
+
+#### Execution and requests
+
+**When it runs**
+
+- **pnpm** — pnpm 12: at the first matching request, once per registry and scope key per process. pnpm 11 install: when the client is set up, for every registry with a helper, and again at each setup. pnpm 11 publish: at each publish
+- **npm (this RFC)** — At the first request to that registry, once per registry and helper per process; a failure is cached too
+
+**When it fails**
+
+- **pnpm** — pnpm 11: an error, before any request. pnpm 12: logged, and the request goes out without `Authorization`
+- **npm (this RFC)** — `ETOKENHELPER`, and no fallback to another credential
+
+**Helper and `_authToken` for one registry**
+
+- **pnpm** — The helper wins; in pnpm 11 `publish` the `_authToken` wins and the helper does not run. OIDC wins over both in `publish`
+- **npm (this RFC)** — The helper wins over one in a file, with one warning per registry naming the ignored `_authToken`; one given on the command line or in the environment wins over the helper, and OIDC is one of those
+
+**Proxy, `ca`, `cafile`, `strict-ssl` from a project `.npmrc`**
+
+- **pnpm** — pnpm 12.19.0 merges project proxy and TLS settings with user credentials. Local `view` runs sent a helper's token through a project HTTP proxy and to a TLS server trusted by project `cafile` or `strict-ssl=false`. A project HTTPS CONNECT proxy, with the CA in the user file, saw no token
+- **npm (this RFC)** — Refused before the helper runs, naming the key and the file (a proxy for an `http:` request only); the same settings from the command line, the environment or the user's files are used
+
+**`publish`**
+
+- **pnpm** — Runs the helper since 8.14.1 ([issue 7316](https://github.com/pnpm/pnpm/issues/7316)); pnpm 11 has a path of its own for it
+- **npm (this RFC)** — Runs the helper, and counts it as being logged in
+
+**Registry on `http:`, or on another port**
+
+- **pnpm** — Both send the credential: the lookup key drops the scheme, and pnpm 11 falls back to the key without the port, so `//host/`'s credential also goes to `host:8080`
+- **npm (this RFC)** — Refuses `http:` except to `localhost`, `127.0.0.0/8` and `[::1]`, which a stored `_authToken` is still sent over; the port is part of the key, as npm's `//host[:port]/` keys have always been, so `//host/`'s credential does not go to `host:8080`. [Phase 1b](phase-1b-credential-hardening.md) applies the `http:` rule, and the redirect rule for another port, to every credential
+
+The two agree on an absolute path with no spaces and no arguments that prints a one-line token, for what a request carries; the execution rules differ as described above. Where npm is stricter, it is for a reason particular to npm:
 
 - **No unscoped form:** a project `.npmrc` may set `registry=`, so "the default registry" is partly chosen by the repository, and the helper's credential would follow it to another host. This is why npm 9 made an unscoped `_authToken` an error. pnpm 12 closes the same hole by pinning the key to the registry declared in the same file, but falls back to registry.npmjs.org when the file declares none, which sends a corporate helper's token to the public registry, and pnpm has deprecated the form; pnpm 11 ignores it. The scoped key works in all of them.
 - **No plain `http:` and no project-chosen route:** a helper mints a fresh, often broad token for each process, and a repository's `.npmrc` can name a proxy or a CA, so sending it in the clear, through a proxy that sees the request, or past a CA the repository chose would hand it the credential. pnpm 12.19.0 sent a helper's credential through a project HTTP proxy and accepted a project CA in local runs ([sources.md](sources.md#external-facts)).
@@ -312,18 +377,45 @@ The two agree on an absolute path with no spaces and no arguments that prints a 
 
 ### Vendor CLIs
 
-Vendor CLIs already print what a helper needs; since a helper takes no arguments, each becomes a two-line script. The header column is what each vendor's documentation shows npm being given, checked on 2026-10-22:
+A helper takes no arguments. A two-line script can call a vendor CLI to print the credential. The header notes below describe what each vendor documents for npm, checked on 2026-10-22.
 
-| Registry | Command printing the credential | Lifetime | Header |
-|---|---|---|---|
-| AWS CodeArtifact | `aws codeartifact get-authorization-token --domain D --domain-owner ACCOUNT --duration-seconds 900 --query authorizationToken --output text` | 15 min as written (`--duration-seconds 900`); without it the token lasts the default 12 h, up to 12 h ([docs](https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html)) | Bearer: the documented npm setting is `_authToken=$CODEARTIFACT_AUTH_TOKEN` ([npm with CodeArtifact](https://docs.aws.amazon.com/codeartifact/latest/ug/npm-auth.html)) |
-| Google Artifact Registry | `gcloud auth print-access-token` | 60 min ([docs](https://docs.cloud.google.com/artifact-registry/docs/nodejs/authentication)) | Bearer: Google's own npm tool, `google-artifactregistry-auth`, writes `<registry>:_authToken=<access token>` and migrates the older `_password` pair into it ([source](https://github.com/GoogleCloudPlatform/artifact-registry-npm-tools/blob/eae37c393241cae13a7d0ff05566abe16a624c41/src/update.js#L41-L58)), which npm sends as Bearer; the script prints the bare token. Google's page names no header and forms the credential as the pair `oauth2accesstoken:<token>`, so the Bearer form rests on the tool, not on the page |
-| GitHub Packages | a classic personal access token with `read:packages`, kept in the OS keychain and printed by a two-line script (`security find-generic-password -w -s npm-packages` on macOS, `secret-tool lookup service npm-packages` with libsecret on Linux) | as long as the token's own expiry; the helper moves it off the disk and does not shorten it | Bearer: GitHub documents `_authToken=TOKEN` with a classic personal access token for Packages ([npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)). `gh auth token` is not recommended as the migration: its `gho_` OAuth token carries `repo`, `read:org` and `gist`, broader than a `read:packages` token, and GitHub documents only classic personal access tokens for Packages ([the GitHub Packages example](examples/github-packages.md)) |
-| JFrog Artifactory | `jf atc --expiry=3600 \| jq -r .access_token` | as requested, within the platform limit | Bearer: JFrog documents `_authToken=<identity token>` and says `_auth` is not supported by npm 9 and newer ([npm repositories](https://docs.jfrog.com/artifactory/docs/npm-repositories)). That page names an identity token and does not say that an access token minted by `jf atc` is accepted there; the row is untested against a live Artifactory |
+#### AWS CodeArtifact
 
-Not every row narrows to reading. `gh auth token` prints a token that always carries `repo`, `read:org` and `gist` besides the package scope ([gh auth login](https://cli.github.com/manual/gh_auth_login)), which is why the GitHub row does not use it; `jf atc` prints a token with the rights of the user it is minted for. Each npm process runs `aws` once, which takes about a second, so a long chain of scripts that each call npm repeats it and can meet the service's throttling; a helper that caches a token for its own minutes (in a file only the user can read) avoids that, at the price of a second place a token lives.
+`aws codeartifact get-authorization-token --domain D --domain-owner ACCOUNT --duration-seconds 900 --query authorizationToken --output text`
 
-Azure Artifacts has no row: its npm page documents a personal access token only, a base64 `_password` with any `username` (a Basic credential), and `vsts-npm-auth` to refresh it ([docs](https://learn.microsoft.com/en-us/azure/devops/artifacts/npm/npmrc?view=azure-devops)). Microsoft documents Microsoft Entra tokens for Azure DevOps (resource `499b84ac-1321-427f-aa17-267ca6975798`, [docs](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/entra-oauth?view=azure-devops)), but not that an npm feed accepts one, so no short-lived route through `az account get-access-token` is claimed. A helper that prints `Basic <base64(user:PAT)>` works with a long-lived PAT, which is what the helper is meant to move off the disk, not to introduce.
+**Lifetime.** 15 min as written (`--duration-seconds 900`); without it the token lasts the default 12 h, up to 12 h ([docs](https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html)).
+
+**Bearer.** The documented npm setting is `_authToken=$CODEARTIFACT_AUTH_TOKEN` ([npm with CodeArtifact](https://docs.aws.amazon.com/codeartifact/latest/ug/npm-auth.html)).
+
+#### Google Artifact Registry
+
+`gcloud auth print-access-token`
+
+**Lifetime.** 60 min ([docs](https://docs.cloud.google.com/artifact-registry/docs/nodejs/authentication)).
+
+**Bearer.** Google's own npm tool, `google-artifactregistry-auth`, writes `<registry>:_authToken=<access token>` and migrates the older `_password` pair into it ([source](https://github.com/GoogleCloudPlatform/artifact-registry-npm-tools/blob/eae37c393241cae13a7d0ff05566abe16a624c41/src/update.js#L41-L58)), which npm sends as Bearer; the script prints the bare token. Google's page names no header and forms the credential as the pair `oauth2accesstoken:<token>`, so the Bearer form rests on the tool, not on the page.
+
+#### GitHub Packages
+
+Use a classic personal access token with `read:packages`, kept in the OS keychain and printed by a two-line script (`security find-generic-password -w -s npm-packages` on macOS, `secret-tool lookup service npm-packages` with libsecret on Linux)
+
+**Lifetime.** As long as the token's own expiry; the helper moves it off the disk and does not shorten it.
+
+**Bearer.** GitHub documents `_authToken=TOKEN` with a classic personal access token for Packages ([npm registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-npm-registry)). `gh auth token` is not recommended as the migration: its `gho_` OAuth token carries `repo`, `read:org` and `gist`, broader than a `read:packages` token, and GitHub documents only classic personal access tokens for Packages ([the GitHub Packages example](examples/github-packages.md)).
+
+#### JFrog Artifactory
+
+`jf atc --expiry=3600 | jq -r .access_token`
+
+**Lifetime.** As requested, within the platform limit.
+
+**Bearer.** JFrog documents `_authToken=<identity token>` and says `_auth` is not supported by npm 9 and newer ([npm repositories](https://docs.jfrog.com/artifactory/docs/npm-repositories)). That page names an identity token and does not say that an access token minted by `jf atc` is accepted there; this example is untested against a live Artifactory.
+
+#### Scope and renewal
+
+A helper may have more than read access. `gh auth token` prints a token that always carries `repo`, `read:org` and `gist` besides the package scope ([gh auth login](https://cli.github.com/manual/gh_auth_login)), which is why the GitHub example uses a classic token; `jf atc` prints a token with the rights of the user it is minted for. Each npm process runs `aws` once, which takes about a second, so a long chain of scripts that each call npm repeats it and can meet the service's throttling; a helper that caches a token for its own minutes (in a file only the user can read) avoids that, at the price of a second place a token lives.
+
+The Azure Artifacts npm page documents a personal access token only, a base64 `_password` with any `username` (a Basic credential), and `vsts-npm-auth` to refresh it ([docs](https://learn.microsoft.com/en-us/azure/devops/artifacts/npm/npmrc?view=azure-devops)). Microsoft documents Microsoft Entra tokens for Azure DevOps (resource `499b84ac-1321-427f-aa17-267ca6975798`, [docs](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/entra-oauth?view=azure-devops)), but not that an npm feed accepts one, so no short-lived route through `az account get-access-token` is claimed. A helper that prints `Basic <base64(user:PAT)>` works with a long-lived PAT, which is what the helper is meant to move off the disk, not to introduce.
 
 For npmjs.com itself a helper helps less: the two-hour session token comes from an interactive browser login with 2FA, so a helper can keep it in the OS keychain instead of `~/.npmrc` but cannot renew it silently.
 
@@ -355,21 +447,21 @@ This section is informative: it describes one way to meet the requirements above
 - **Commands.** `publish`, `whoami` and `get-identity` count a helper as a login; `logout` and `profile enable-2fa` say why they cannot act. The OIDC token goes into the command-line layer, where a credential for the key replaces a helper, and the exchange request itself passes no `getAuthorization`; `publish` and `unpublish` register the `publishConfig` route keys, which the per-request check then sees.
 - **Prototype.** [phase-1a-implementation.md](phase-1a-implementation.md) describes the three upstream submissions, the prototype, the checks it went through and what each statement in this document maps to; the earlier, hardened prototype is on the branches named there. [sources.md](sources.md) holds what the RFC says about npm, pnpm and others.
 
-| Setting | Where | Default | Description |
-|---|---|---|---|
-| `//<registry>/:tokenHelper` | user, global | none | Phase 1a: absolute path of a program that prints a token. |
+The `//<registry>/:tokenHelper` setting has no default. It takes the absolute path of a program that prints a token, in user or global config only.
 
 ## Prior Art
 
-pnpm's `tokenHelper` is the model, compared row by row in [Compared with pnpm](#compared-with-pnpm). Git and Docker have run credential helpers for a decade, Cargo and NuGet have protocols; [Phase 2's Prior Art](phase-2-credential-provider.md#prior-art) compares them all.
+pnpm's `tokenHelper` is the model, as described in [Compared with pnpm](#compared-with-pnpm). Git and Docker have run credential helpers for a decade, Cargo and NuGet have protocols; [Phase 2's Prior Art](phase-2-credential-provider.md#prior-art) compares them all.
 
 ## Migration Plan
 
 No change for anyone who has not configured a helper.
 
-| Phase | Release | Ships | Done when |
-|---|---|---|---|
-| 1a: `tokenHelper` | next minor | `//<registry>/:tokenHelper` where [Trust](#trust) allows it, its output mapped to a header as pnpm does; a warning for it anywhere else and for pnpm's unscoped and per-scope forms; `publish`, `whoami` and `get-identity` counting a helper as a login, `logout` explaining it, `login` and `profile enable-2fa` refusing, a credential for the run (OIDC included) winning over it, and a helper's credential refused over plain `http:` except to this machine and over a route a project chose | One helper serves npm and pnpm from the same `~/.npmrc`, where it prints a Bearer token for an `https:` registry and its path has no spaces, `$`, `%` or quotes (pnpm's parser refuses them); Phase 2 and pnpm do not mix for one registry |
+**Proposed release.** Phase 1a targets the next minor. It adds `//<registry>/:tokenHelper` where [Trust](#trust) allows it and maps output to a header as pnpm does. Other locations and pnpm’s unscoped and per-scope forms produce warnings.
+
+**Command behaviour.** `publish`, `whoami` and `get-identity` count a helper as a login. `logout` explains, and `login` and `profile enable-2fa` refuse. A credential for the run, including OIDC, disables the helper at that key. npm refuses the helper’s credential over non-loopback `http:` or a [route the project chose](#which-requests-get-the-credential).
+
+**Compatibility check.** One `~/.npmrc` should serve npm and pnpm with the same helper. It must print a Bearer token for an `https:` registry, with no spaces, `$`, `%` or quotes in the path because pnpm’s parser refuses them. Phase 2 and pnpm do not mix for one registry.
 
 [Phase 1b](phase-1b-credential-hardening.md) is a separate proposal with its own migration plan: it changes how every credential travels, behind an opt-in setting in a minor release and by default in the next major. Phase 1a does not wait for it, and the helper needs no change when it lands.
 

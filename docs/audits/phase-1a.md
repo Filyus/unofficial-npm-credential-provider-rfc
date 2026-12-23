@@ -207,13 +207,10 @@ The [patch inventory](../../poc/retired/README.md#the-eight) records the eight m
 
 The [retired workflow](../../.github/workflows/retired.yml) runs weekly and on changes to the patches or workflow. It applies each patch separately and fails if application or the restored tests fail. [The claims check](../../poc/claims/check.js) checks that the patches, README rows and [manifest](../../poc/retired/retired.json) agree.
 
-<details>
-<summary>Patch updates after passes 1, 2, 3, 7 and 8</summary>
+### Patch updates after passes 1, 2, 3, 7 and 8
 
 - After pass 1, `publish-config-precheck` changed because the `publishConfig` route tests no longer depended on the installed npm-registry-fetch.
 - After pass 2, `publish-config-precheck` and `route-proxy-over-https` tracked a moved documentation line. `child-env-equals-project` replaced the retired transport marker in the inventory.
 - After pass 3, `child-env-equals-project` and `publish-config-precheck` tracked the expanded child npm paragraph. `child-untrusted-marker` returned to the prototype.
 - After pass 7, `publish-config-precheck` adjusted the new `unpublish` test for routes across manifests. The restored check refuses before the request, while the prototype refuses at request time.
 - After pass 8, `child-env-equals-project` tracked changes in `tokenHelperProjectTransport` for a project file that is also the user's own.
-
-</details>

@@ -48,5 +48,5 @@ cd poc/rust && cargo +nightly fuzz run line_limit -- -max_total_time=300 -max_le
 End-to-end check of the Phase 1a prototype, given local checkouts of npm/cli and npm/npm-registry-fetch carrying the prototype (it lays the prototype over npm's bundled npm-registry-fetch and restores it on exit). The `token-helper` branches are not published: the checkouts are made by applying the patches of `poc/patches` to the upstream commits they were made on, with the steps CI runs, in [Phase 1a prototype setup](checks/phase-1a.md#reproducing-the-checks):
 
 ```sh
-node poc/npm-e2e/run.js <npm-cli checkout> <npm-registry-fetch checkout>
+node poc/npm-e2e/run.js ../npm-cli ../npm-registry-fetch
 ```
