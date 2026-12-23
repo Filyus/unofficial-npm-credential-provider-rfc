@@ -57,7 +57,7 @@ Design only: text written when the maintainers have confirmed the name `strict-c
 - **Size.** Not written.
 - **Proposal rules it carries.** [The setting](phase-1b-credential-hardening.md#the-setting), [The project layer](phase-1b-credential-hardening.md#the-project-layer), [`${VAR}` expansion](phase-1b-credential-hardening.md#var-expansion), the npm/cli half of [Where a credential may go](phase-1b-credential-hardening.md#where-a-credential-may-go) (the warning and the allowance), [Which settings a credentialed request may take from a project](phase-1b-credential-hardening.md#which-settings-a-credentialed-request-may-take-from-a-project) with its message and child npm processes, and [Project config cannot choose the user or global file](phase-1b-credential-hardening.md#project-config-cannot-choose-the-user-or-global-file).
 - **Tests that pin it.** None yet.
-- **How to try it.** Not yet possible. The marker for a child, as Phase 1a built it for a helper, is tried by the end-to-end run in [Reproducing the checks](phase-1a-implementation.md#reproducing-the-checks).
+- **How to try it.** Not yet possible. The marker for a child, as Phase 1a built it for a helper, is tried by the end-to-end run in [Reproducing the checks](docs/checks/phase-1a.md#reproducing-the-checks).
 
 #### Pull request text
 
