@@ -1,10 +1,10 @@
 # Phase 1a review record
 
-[Implementation](../../phase-1a-implementation.md) · [All phases](README.md)
+[Implementation](../../phase-1a-implementation.md) · [Latest review](#pass-14) · [Current limits](../checks/phase-1a.md#limits) · [Retired mechanisms](#retired-mechanisms) · [All phases](README.md)
 
 ## Audit history
 
-The history of the pre-split prototype, kept as it was written. Its code is on the hardened branches; the rule each finding broke is covered in 1a where 1a still has the rule (the trust rows above, the helper's environment, output handling, the process limits) and in [Phase 1b](../../phase-1b-credential-hardening.md) where it moved.
+The history of the pre-split prototype, kept as it was written. Its code is on the hardened branches; the rule each finding broke is covered in 1a where 1a still has the rule (the [trust rules](../../phase-1a-implementation.md#where-tokenhelper-may-come-from), the helper's environment, output handling, the process limits) and in [Phase 1b](../../phase-1b-credential-hardening.md) where it moved.
 
 Not pinned, because it cannot be reproduced now: the counts and what a round found in code that no longer exists (the 112 failing combinations of round 5 on the earlier fix, what the fuzz runs found before their fixes). Not tested at all: round 6's corrections to the RFC on Cargo, user presence during a publish and interactive timeouts, which are document edits resting on the sources in [sources.md](../../sources.md).
 
@@ -37,6 +37,7 @@ Not pinned, because it cannot be reproduced now: the counts and what a round fou
 #### The third round
 
 - **Trust.** The roots of the location rule came from the current directory and `localPrefix`, so a repository root with a `.git` and no `package.json`, a nested package, `location=global` in the project and a current directory in no project were missed, and a user's own XDG or `~/.npmrc.work` file was refused when home or the current directory was a root. Fixed: the rule looks at the file's own directories for a `package.json` or a `.git`, stops unchecked at home, and uses no current directory.
+- **Other location cases closed in this round.** A global `--prefix` into the repository from elsewhere, `--prefix` at a file in a sibling checkout and a script that drops the marker and leaves the project with a chosen file still inside the repository.
 - **Split and adoption.** The documents said a helper adds no exposure and behaves like `_authToken`, though it mints a fresh, broad token and fails before the cache. Fixed: plain `http:` and a project's proxy or CA are refused for a helper, and `publishConfig` route keys too; the Summary states the differences and the open decisions name where the maintainers may differ.
 - **Protocol.** A credential given for the run lost to the helper, and OIDC had a mask of its own. Fixed: such a credential wins, and OIDC by the same rule.
 - **Evidence.** Absences with no control, stale shas and counts, a skipped link test that passed, and documents the workflow did not watch. Fixed: each absence is set beside a control, the numbers are redone, and a skip fails on Linux and macOS.
@@ -48,7 +49,7 @@ Not pinned, because it cannot be reproduced now: the counts and what a round fou
 - **The claims.** The documents said a helper protects against what only a repository's config can do. Fixed: [What this protects against, and what it does not](../../phase-1a-token-helper.md#what-this-protects-against-and-what-it-does-not) says it holds for commands that run no repository code, helps against leaks and scrapers of npm's own files, and does not hold against code already running as the user or in the job, which can run the helper or read the vendor's store or a keychain. The trust rule and the location rule are repository isolation. The proposal also answers why `git=` and `script-shell` may come from a project and `tokenHelper` may not, and qualifies the Shai-Hulud motivation.
 - **The route.** A project `proxy` or `https-proxy` refused `https:` requests too, which broke corporate repositories and protected nothing, since a proxy sees only a tunnel (`route-proxy-over-https`, retired); it refuses an `http:` request only. A user or global file the command line or the environment chose inside a project, GitLab's `NPM_CONFIG_USERCONFIG=$CI_PROJECT_DIR/.npmrc`, was the user's for the route keys; it is the project layer. `publishConfig` route values were checked once, before the request, and missed the OIDC order; they are registered and seen by the per-request check (`publish-config-precheck`, retired).
 - **Children.** Two markers in the environment kept a child npm in line. A child reads the project `.npmrc` itself, so the first was redundant (`child-untrusted-marker`, restored in pass 3: that holds for `npm run`, not for a nested npm in another project); the second was replaced by a comparison, a route key whose value comes from the environment is the project's when the project `.npmrc` holds the same value (`child-env-equals-project`, retired in pass 2: the comparison missed a child in another project, and the marker is back). The case left then was a script that leaves the project; the marker of pass 3 closes it for npm parents.
-- **The environment.** `EDITOR`, `NODE_ENV` and `COLOR` were taken out of the helper's environment and recognised by looking at what a parent had exported, which lost the user's own values and protected nothing: none carries code or a credential into a helper (`helper-env-editor-node-env-color`, retired).
+- **The environment.** `EDITOR`, `NODE_ENV` and `COLOR` were taken out of the helper's environment and recognised by looking at what a parent had exported, which lost the user's own values and protected nothing: none carries code or a credential into a helper (`helper-env-editor-node-env-color`, retired). The review dropped deferred task 541.
 - **The vendors.** `gh auth token` is no longer the GitHub migration (its token carries `repo`, `read:org` and `gist`); the AWS command carries `--duration-seconds 900`; the Google Artifact Registry row follows Google's own tool and prints a Bearer token; the pnpm claim is narrowed to a Bearer token, an `https:` registry and a path without spaces, `$`, `%` or quotes.
 - **Evidence.** The end-to-end run gained a control for every new refusal, and each retired mechanism is checked by CI to be restorable.
 
@@ -57,9 +58,9 @@ Not pinned, because it cannot be reproduced now: the counts and what a round fou
 - **Method.** For each mechanism the charter's step rule: take it away and name the matrix cell that gets worse, strengthen it and name the legitimate scenario that breaks. A mechanism is at the extremum when both worsen the goal. Two critics did it, one for trust and the route and one for the runner, with probes on the prototype; the charter and the matrix are in the project's knowledge base (decision 122, observation 777).
 - **At the extremum, 19** (as the matrix counts them; grouped here). The trust rule, the location rule, the project layer, the same for the environment and `publishConfig`, plain `http:` refused except to this machine, a project's `ca`, `cafile` and `strict-ssl=false`, a project's proxy for an `http:` request, a credential for the run beats the helper, the helper beats a file's token, the library takes no program from the caller's keys, the helper's environment (`NODE_OPTIONS` restored, `npm_config_*` removed), `PATH`, the helper's own working directory, the absolute path, the timeout and the kill, the mask of the exact token, the recursion guard, fail closed before the cache, and the `login`, `logout` and `profile` guards.
 - **Kept for robustness, 4.** The 1 MiB limit (a broken helper that would use all memory without a message), ending the process tree on Windows (orphans), the check that npm-registry-fetch offers `getAuthorization` (a distribution that unpacks npm's dependencies would silently drop the helper), and the diagnostics of the follow-up. No attacker is involved in these; the maintainers may drop them.
-- **Retired, 4.** `cmd-path-characters`, `stderr-control-characters`, `config-set-refusals` and `helper-exit-code-field` (see [Retired mechanisms](../../phase-1a-implementation.md#retired-mechanisms)): no cell of the matrix gets worse without them.
+- **Retired, 4.** `cmd-path-characters`, `stderr-control-characters`, `config-set-refusals` and `helper-exit-code-field` (see [Retired mechanisms](#retired-mechanisms)): no cell of the matrix gets worse without them.
 - **Fixed.** D1: a project `prefix=` or `globalconfig=` made the user file untrusted too, and the route rule then counted the user's own `cafile` as the project's (probe: project `prefix=./x`, a helper and `cafile=corp.pem` in `~/.npmrc`: the helper was refused and the `cafile` reported as the project's). Each key now distrusts one file. And `profile enable-2fa` ran the helper through its first request before it refused: the guard comes first.
-- **A limit, R26.** A `--cafile` or `NPM_CONFIG_CAFILE` that points inside the checkout is used (see [Limits](../../phase-1a-implementation.md#limits)).
+- **A limit, R26.** A `--cafile` or `NPM_CONFIG_CAFILE` that points inside the checkout is used (see [Limits](../checks/phase-1a.md#limits)).
 - **Convergence.** A defect of the middle grade was found, so the phase has not converged; a second pass is due.
 
 #### Pass 2
@@ -80,7 +81,7 @@ Not pinned, because it cannot be reproduced now: the counts and what a round fou
 - **Pinned.** `config: a nested npm in another project trusts what its parent distrusted only with no marker`, the interaction test, and the end-to-end cases `git-dependency-user-file`, `git-dependency-userconfig`, `git-dependency-globalconfig` and `git-dependency-prefix`, each seen to fail with the marker taken out. `project-picked-file-outside-child-leaves`, which asserted the former limit, now asserts the refusal.
 - **Fixed, U22 (LOW).** The update notifier, which `lib/cli/entry.js` starts on any command once a week, asked the registry for `npm@*` through `getAuthorization`, so even `npm run` could run the helper and send a Bearer to a public package. Nothing leaks, but a login or presence prompt could fire on a command with no registry in it. It now passes `getAuthorization: undefined`, as the OIDC exchange does.
 - **Pinned, U22.** A unit test (`cli: the check does not ask a token helper`) and an end-to-end check over every scenario: no update-check request carries the helper's token. The notifier races with a command that ends at once and does not run in a CI, so the check says how many runs saw one, and the unit test is what pins it.
-- **Limits recorded.** R15': a non-npm parent that exports project `.npmrc` keys itself is not covered by the markers (nothing available to check it); U14: a project's `userconfig=` silently replaces `~/.npmrc` when the chosen file has no helper (see [Limits](../../phase-1a-implementation.md#limits): npm prints nothing, and a warning is Phase 1b's).
+- **Limits recorded.** R15': a non-npm parent that exports project `.npmrc` keys itself is not covered by the markers (nothing available to check it); U14: a project's `userconfig=` silently replaces `~/.npmrc` when the chosen file has no helper (see [Limits](../checks/phase-1a.md#limits): npm prints nothing, and a warning is Phase 1b's).
 - **The lesson.** Both child markers were retired on reasoning that held for `npm run` and not for a nested npm in another project; the checks for a retired mechanism must name the child that leaves the project, and the e2e now has one for each marker.
 - **Convergence.** Two defects of the highest grade in one family were found, so the phase has not converged; a fourth pass is due.
 
@@ -114,7 +115,7 @@ Not pinned, because it cannot be reproduced now: the counts and what a round fou
 - **The pass 4 and 5 family again.** Homebrew writes the prefix into the builtin npmrc, so the default the child computed from `execPath` was not the parent's. Fixed: the default is what the builtin npmrc leaves (the layers inherit one another's values, so only what that file holds itself is read), and a default typed on the command line is not a choice either.
 - **A remedy that did not work.** The refusal told the user to use `~/.npmrc` while `NPM_CONFIG_USERCONFIG` stayed set, which changes nothing. It now says to unset `userconfig`, or to keep the file outside any repository, and for the global file to move the line into the user file.
 - **Fixed, LOW.** `tokenHelper=~/bin/helper` said a bare name would be looked up on `PATH`; it now says npm does not expand `~` and shows `${HOME}/bin/helper`. The comment in `npm.js` on the saved environment said four variables are restored; it is `NODE_OPTIONS`.
-- **Recorded, limits.** The cache, the encoded slash, the environment, a child with another node, a `#` in the path (see [Limits](../../phase-1a-implementation.md#limits)).
+- **Recorded, limits.** The cache, the encoded slash, the environment, a child with another node, a `#` in the path (see [Limits](../checks/phase-1a.md#limits)).
 - **Convergence.** Three defects of the middle grade, all false refusals; a seventh pass is due, and it needs to be clean, twice in a row for the freeze.
 
 #### Pass 7
@@ -152,7 +153,7 @@ Not pinned, because it cannot be reproduced now: the counts and what a round fou
 
 - **R30.** The first correction refused `npm_config_*` references before interpolation and kept `${HOME}` working. Pass 10 showed that the rule was too narrow: `${INIT_CWD}` could still resolve to the git clone. The current correction permits only `HOME` and `USERPROFILE` (case-insensitive on Windows); other expanded references require an absolute helper path. Escaped references stay literal under npm's config syntax.
 - **U23.** A trusted user file's relative `globalconfig=` or `prefix=` now resolves through the effective path exported by its parent, so nested npm uses the same global file. End-to-end coverage pins both values.
-- **Task 566.** The deadline kill waits for `taskkill` and falls back to killing the wrapper if taskkill fails. The runner and e2e check that the helper's child is gone after npm exits.
+- **Task 566.** The Windows deadline kill waits for `taskkill` and falls back to killing the wrapper if taskkill fails. The Windows end-to-end test checks that the helper's child is gone after npm exits. The [verification guide](../checks/phase-1a.md#the-checks) records the narrower POSIX assertion.
 
 #### Pass 10
 
@@ -199,3 +200,20 @@ Not pinned, because it cannot be reproduced now: the counts and what a round fou
 - The pre-split prototype hid the helper's own token only as it is at first, so a token with a quote, a backslash or a character a URL escapes got through when the helper echoed it as JSON, inside a shell's quotes (`set -x`) or percent-encoded. 1a does not hide those forms: they are what a helper that encodes on purpose does, and the Limits row says so.
 - The header the prototype makes and the model makes agreed on 242 000 outputs in a run of 60 s, with nothing leaked (measured once on the pre-split prototype, recorded on 2026-10-18, not re-run by CI, which runs the fuzzer for 20 s with a seed of its own).
 - `names.js` on Windows tried helper paths with `&`, `^`, `(`, `)` and a second command among the names in directories named so: each ran as itself and nothing else ran. Percent paths are refused for `.cmd` and `.bat` helpers because `cmd.exe` expands them; the unit and end-to-end tests pin that refusal. CI runs `names.js` on each OS.
+
+## Retired mechanisms
+
+The [patch inventory](../../poc/retired/README.md#the-eight) records the eight mechanisms still retired, their tests, rationale and conditions for restoration. Decision 121 covered the first four retirements. [Pass 1](#pass-1) used decision 122 and observation 777. [Pass 2](#pass-2) and [pass 3](#pass-3) used the same matrix. Both child markers are now active. [Pass 10](#pass-10) restored the specific Windows `%` guard without restoring the broader character ban.
+
+The [retired workflow](../../.github/workflows/retired.yml) runs weekly and on changes to the patches or workflow. It applies each patch separately and fails if application or the restored tests fail. [The claims check](../../poc/claims/check.js) checks that the patches, README rows and [manifest](../../poc/retired/retired.json) agree.
+
+<details>
+<summary>Patch updates after passes 1, 2, 3, 7 and 8</summary>
+
+- After pass 1, `publish-config-precheck` changed because the `publishConfig` route tests no longer depended on the installed npm-registry-fetch.
+- After pass 2, `publish-config-precheck` and `route-proxy-over-https` tracked a moved documentation line. `child-env-equals-project` replaced the retired transport marker in the inventory.
+- After pass 3, `child-env-equals-project` and `publish-config-precheck` tracked the expanded child npm paragraph. `child-untrusted-marker` returned to the prototype.
+- After pass 7, `publish-config-precheck` adjusted the new `unpublish` test for routes across manifests. The restored check refuses before the request, while the prototype refuses at request time.
+- After pass 8, `child-env-equals-project` tracked changes in `tokenHelperProjectTransport` for a project file that is also the user's own.
+
+</details>

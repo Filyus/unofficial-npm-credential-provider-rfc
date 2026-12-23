@@ -18,13 +18,13 @@ An independent proposal for letting npm get registry credentials from a user-con
 
 Start with the [trust boundary](phase-1a-token-helper.md#trust) and [request rules](phase-1a-token-helper.md#which-requests-get-the-credential). The prototype limits where it will send a helper's credential and leaves ordinary credential handling in place. An npm and pnpm setup can share a helper that prints a Bearer token for an HTTPS registry if the path has no spaces, dollar signs, percent signs or quotes.
 
-Review the [fetch callback](phase-1a-implementation.md#1-npm-registry-fetch-optsgetauthorization) first. The [CLI integration](phase-1a-implementation.md#2-npmcli-the-token-helper) needs its release. The [CLI follow-up](phase-1a-implementation.md#3-npmcli-the-profile-guard-the-401-hint-and-the-runners-diagnostics) covers profile handling and diagnostics. See the [prototype patches](poc/patches), [rule-to-test map](phase-1a-implementation.md#rule-by-rule) and [verification guide](docs/checks/phase-1a.md#reproducing-the-checks).
+Start with [PR 1, the fetch callback](phase-1a-implementation.md#1-npm-registry-fetch-optsgetauthorization). The [submission plan](phase-1a-implementation.md#submissions) links both patches and explains when to open each CLI change. Follow [one request through the code and tests](phase-1a-implementation.md#rule-by-rule), [run the prototype](docs/checks/phase-1a.md#reproducing-the-checks) or [check its limits](docs/checks/phase-1a.md#limits).
 
 Phase 1a can ship independently of 1b. Phase 2 uses the Phase 1a fetch callback. Phase 1b proposes warnings when `strict-credentials` would change a request. The setting would be opt-in until the next major, when it would become the default. Phase 2 applies only where a user has configured a provider.
 
 ## Running the checks
 
-See [setup, commands and skip conditions](docs/testing.md#running-the-checks). The [review index](docs/audits/README.md) links to each phase's audit history and check results.
+See [setup, commands and skip conditions](docs/testing.md#running-the-checks). Read the [Phase 1a history](docs/audits/phase-1a.md). The [review index](docs/audits/README.md) links to each phase's audit history and check results.
 
 <a name="shared-material"></a>
 

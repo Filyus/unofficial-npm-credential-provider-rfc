@@ -1,34 +1,40 @@
 # Phase 1a implementation
 
-This page describes the [Phase 1a token helper prototype](phase-1a-token-helper.md).
-
-- [Submissions](#submissions) gives the PR order and draft text.
-- [Rule by rule](#rule-by-rule) maps each rule to its submission and test.
-- [Verification](docs/checks/phase-1a.md) gives the build and test commands.
-- [Sources](sources.md) records claims about npm, pnpm and other projects.
-
-The earlier, hardened prototype also did what [Phase 1b](phase-1b-credential-hardening.md) now describes for every credential (transport, `http:`, redirects, the HTTP cache index, error responses) and located files by device and inode. It is kept on the branches `token-helper-hardened` of npm-registry-fetch and npm/cli and `phase-1-hardened` of this repository. 1b grows from them ([its implementation notes](phase-1b-implementation.md)), and nothing below is claimed about those parts.
+The [`tokenHelper` prototype](phase-1a-token-helper.md) lets npm ask a user-configured program for a registry credential. **Review the fetch callback first.** npm/cli decides which helper to run and checks the route before it starts. The library asks for a header. An active helper takes precedence over a stored token at the same key. Without a helper, npm keeps its usual credential selection. Redirects, the HTTP cache index and error responses are unchanged.
 
 ## Submissions
 
-The prototype has three submissions, in this order. Each is included as a [patch](poc/patches) against a fixed upstream commit (npm-registry-fetch an mbox of one commit, npm/cli an mbox of two, applied with `git am`) and comes with its tests. Lines are counted as added lines of the diff in each patch under `lib/` and `workspaces/config/lib/`; [`poc/claims/check.js`](poc/claims/check.js) compares the shas and the line counts in this table with the patches, so they cannot drift.
-
-| # | Where | What | Depends on / condition to move on | State |
+| # | Repository | Patch commit | Change | Review order |
 |---|---|---|---|---|
-| 1 | npm-registry-fetch | `opts.getAuthorization`, the seam a caller asks for the `Authorization` header through, with `opts.signal` cancellation and listener cleanup. Commit `2dc6788` on base `6b4159a`, 125 lib lines | Depends on nothing. Moves on when it is released as 20.1.0, which 2 needs | Ready for review |
-| 2 | npm/cli | The core: runner, trust rule, selector and export provenance, route refusals, precedence, `login`, `logout` and account-endpoint guards. Commit `3fa93c4` on base `ae98c62`, 1177 lib lines | Depends on 1: it raises the floor to `^20.1.0`. Moves on when it is merged and released | Draft until npm-registry-fetch 20.1.0 is published |
-| 3 | npm/cli | The follow-up: `profile` guard (with `ETOKENHELPER` and account-endpoint guard), helper-aware 401 hint matching fetch precedence, runner diagnostics. Commit `9c9563c` on `3fa93c4`, 118 lib lines | Depends on 2. Moves on when it is merged | Written; opened after 2 |
+| 1 | npm-registry-fetch | Commit `2dc6788` on `6b4159a`, 125 lib lines | [`opts.getAuthorization` and cancellation](#1-npm-registry-fetch-optsgetauthorization) | Ready for review. No dependency. |
+| 2 | npm/cli | Commit `3fa93c4` on `ae98c62`, 1177 lib lines | [Trusted config, runner and command guards](#2-npmcli-the-token-helper) | Draft until PR 1 ships as 20.1.0. Requires `^20.1.0`. |
+| 3 | npm/cli | Commit `9c9563c` on `3fa93c4`, 118 lib lines | [`profile` guard, 401 hint and diagnostics](#3-npmcli-the-profile-guard-the-401-hint-and-the-runners-diagnostics) | Written. Open after PR 2 merges and ships. Complete on merge. |
+
+Apply [the fetch patch](poc/patches/npm-registry-fetch.patch) (one commit) and [the CLI patch](poc/patches/npm-cli.patch) (both CLI commits) with `git am` in their respective trees. [Prepare the checkouts](docs/checks/phase-1a.md#reproducing-the-checks) first. The CLI needs its dependencies installed **before** patching.
+
+From the directory containing `rfc` and both prepared, patched trees, check the [rule-to-test map](#rule-by-rule) and run npm against a local registry.
+
+```sh
+node rfc/poc/claims/check.js npm-cli npm-registry-fetch
+node rfc/poc/npm-e2e/run.js npm-cli npm-registry-fetch
+```
+
+[Coverage](#how-it-is-checked) · [Limits](#limits) · [Review history](#audit-history) · [Sources](sources.md)
 
 ### 1. npm-registry-fetch: `opts.getAuthorization`
 
-The library gains one option and no process code.
+In `lib/auth.js` the callback gets `{ regKey, uri }` for each matching key, longest first. It can return a header value or decline. A caller with a token for one key can pass this option.
 
-- **What it contains.** `lib/auth.js` walks the registry keys of a request as it does for a stored credential (the URL's keys from the longest up, then the registry's keys for a URL on its host) and asks the function for each. It stops at the first key that holds a stored credential which sets `Authorization`: a token, `_auth`, or a username and password. A certificate and key alone do not stop it. `regFetch()` waits for the function while watching the request body, skips it for `--offline` and `forceAuth`, and sends the value it returns as the `Authorization` header. `getAuth.supportsGetAuthorization` is `true`.
-- An already aborted signal skips authorization. Abort during the wait rejects with `AbortError`, removes its signal and body-error listeners on settlement, and prevents late results from sending a request or starting callbacks for shorter registry keys. Work already started by the callback is not canceled.
-- **Size.** 125 lines added and 13 deleted in `lib/` (`git diff --numstat 6b4159a 2dc6788 -- lib`, counted on 2026-11-20), 36 of README and 258 of tests in `test/auth.js`.
-- **Proposal rules it carries.** The seam and "no process code in the library" in the proposal's [Implementation](phase-1a-token-helper.md#implementation), and the key walk of [Which requests get the credential](phase-1a-token-helper.md#which-requests-get-the-credential). Nothing about how a credential travels: that is [Phase 1b](phase-1b-credential-hardening.md)'s.
-- **Tests that pin it.** The `fetch` rows of [Rule by rule](#rule-by-rule) are titles in `test/auth.js`. tap fails `npm test` below 100% coverage.
-- **How to try it.** The first block of [Reproducing the checks](docs/checks/phase-1a.md#reproducing-the-checks) applies the patch to the base commit and runs `npm test` and `npm run eslint`. A caller passes `getAuthorization: async ({ regKey, uri }) => 'Bearer ' + token` in the options of any request.
+```js
+const options = {
+  getAuthorization: async ({ regKey, uri }) => regKey === key ? 'Bearer ' + token : undefined,
+}
+```
+
+`regFetch()` watches the request body and `opts.signal` while it waits. The library never runs a program. See the [callback contract](phase-1a-token-helper.md#implementation), [key order](phase-1a-token-helper.md#which-requests-get-the-credential) and [fetch tests](#which-requests-get-the-credential).
+
+<details>
+<summary>PR 1 draft · callback contract, errors and tests</summary>
 
 #### Pull request text
 
@@ -37,147 +43,187 @@ feat: add opts.getAuthorization, a callback that supplies the Authorization head
 
 ## What
 
-`opts.getAuthorization` is an async function a caller can pass. It is given `{ regKey, uri }` and returns the value of the `Authorization` header, or nothing. The library asks it for the keys a stored credential for the request would be looked up under, longest first: the keys of the request's URL, then, for a URL on the registry's own host (a tarball), the keys of the registry. The first value returned is sent.
+Callers can pass an async `opts.getAuthorization({ regKey, uri })`. It returns an `Authorization` header value or nothing. The library looks up the same keys it would for a stored credential. It starts with the request URL, longest key first, then tries the registry's keys for a URL on the registry host, such as a tarball. The first value returned wins.
 
 ## Why
 
-Callers that want a credential from a program the user runs, at the moment it is needed, have no way to give it to the library except by writing it into the options first. pnpm has such a setting, `tokenHelper`, and npm users ask for it. A callback lets the caller do that in its own code. The library runs no program and reads no new config key, so a tool that passes it a project's `.npmrc` keys is not made to run anything.
+A caller that obtains a credential from a program currently has to put it into the options ahead of time. pnpm has a `tokenHelper` setting for this and npm users have asked for one. The callback lets the caller supply the credential when needed. The library runs no program and reads no new config key, so passing a project's `.npmrc` keys to the library cannot start a helper.
 
 ## How it behaves
 
-- The walk ends at the first key that holds a stored credential which sets `Authorization` (a token, `_auth`, a username and password). The function therefore wins over a stored credential for the same key, and a credential stored under a longer key wins over the function's for a shorter one. A key that holds only a client certificate and key sets no `Authorization` and does not stop the walk.
-- The value is sent as a stored credential is: same transport options, same `http:` behaviour, same redirects, and the one-time-password retry asks again.
-- It is not asked for an `offline` request, or when `forceAuth` is given.
-- An error thrown by the function rejects the request unchanged. A body that is a promise or a stream and fails while the function runs rejects the request as well, and a stream is piped into gzip only once the function is done.
-- An aborted `opts.signal` rejects with `AbortError` before or during the wait, prevents further registry keys from being queried, and cleans up signal and stream error listeners on settlement.
-- `getAuth.supportsGetAuthorization` is `true`, so a caller that cannot do without the option can tell a library that ignores it.
+- The callback gets first choice at each key. A stored token, `_auth` or username and password at that key ends the search, ahead of any callback for a shorter key. A client certificate and key alone do not set `Authorization`, so the search continues.
+- The library sends the value as it would a stored credential, with the same transport options, `http:` behaviour and redirects. A one-time-password retry asks again.
+- The library skips the callback for `offline` and `forceAuth`.
+- A callback error rejects the request unchanged. A request body supplied as a promise or stream can also fail the request while the callback runs. Piping a stream into gzip waits until the callback finishes.
+- An already aborted `opts.signal` skips the callback. Aborting before or during the wait rejects with `AbortError`. Settlement removes signal and stream error listeners. A late result cannot send the request or trigger callbacks for shorter keys. Work the callback already started can continue.
+- `getAuth.supportsGetAuthorization` is `true` so callers can detect support.
 
-## What it does not do
-
-It changes nothing for a caller that does not pass the option, and nothing about how any credential is sent once it is chosen.
+Callers that omit the option keep their existing behaviour.
 
 ## Tests and size
 
-258 lines of tests in `test/auth.js`: the arguments, the key order, mTLS at a longer key, a tarball on the registry host and on another host, the value as returned, an error, a failing body and listener cleanup, `AbortSignal` before and during authorization, and offline and `forceAuth`. 125 lines added in `lib/`, 36 in the README.
+`test/auth.js` adds 258 lines covering the callback arguments, key order, mTLS at a longer key, same-host and other-host tarballs, header value, errors, failing bodies, listener cleanup, `AbortSignal` before and during authorization, `offline` and `forceAuth`. The patch adds 125 lines in `lib/`, removes 13 and adds 36 in the README.
 
 ## Context
 
 This is the library half of a proposal for a token helper in npm, written up in [Phase 1a](https://github.com/Filyus/unofficial-npm-credential-provider-rfc/blob/main/phase-1a-token-helper.md#implementation). The rule table and the tests behind it are in the [implementation notes](https://github.com/Filyus/unofficial-npm-credential-provider-rfc/blob/main/phase-1a-implementation.md#1-npm-registry-fetch-optsgetauthorization). I wrote it and will follow up on issues about it.
 ```
 
+</details>
+
 ### 2. npm/cli: the token helper
 
-The core of the helper, in `lib/` and `@npmcli/config`.
+`@npmcli/config` decides which files can set `//<registry>/:tokenHelper`. `lib/npm.js` builds the callback from that trusted map. `lib/utils/token-helper.js` checks each request and starts the program via `@npmcli/promise-spawn`. For a local trial, use a disposable user npmrc with `//localhost:<port>/:tokenHelper=<absolute path of a script that prints a test token>` and run `npm whoami --registry http://localhost:<port>/` with the patched library under npm.
 
-- **What it contains.** The runner `lib/utils/token-helper.js`, on `@npmcli/promise-spawn`.
-  - Config trust: the key is read from user and global files only, not when project config chose them, and not when the command line or the environment chose the file and a directory from its own up holds a `package.json` or a `.git`, the walk ending at home. Registry keys must be fixed (no active environment references), and helper values may reference only `${HOME}` or `${USERPROFILE}`.
-  - The route checks, one per request: plain `http:` except to this machine; `ca`, `cafile` and `strict-ssl=false` from the project layer, and `proxy` and `https-proxy` from it for an `http:` request only; a credential for this run.
-  - The project layer is the project `.npmrc`, a user or global file the location rule did not trust, the `publishConfig` route values that `publish` and `unpublish` register, and a route value in the environment for a key that a parent npm listed as taken from its project (`npm_config_token_helper_project_transport` and exact export names in `npm_config_token_helper_project_env`).
-  - A second list, `npm_config_token_helper_untrusted`, names the user and global files the parent did not trust that hold a `tokenHelper` key; a child distrusts them whatever path its environment gives. A nested npm in a git dependency's clone has no project `.npmrc` that names the file and no mark above it to tell it. The two lists are independent and both are live.
-  - A trusted global helper also exports its actual source in `npm_config_token_helper_globalconfig`. A matching marker preserves the trusted user's relative choice in children and grandchildren. A child that sets `--globalconfig` or `--prefix` ignores the marker. Ordinary npm selection can still pick the exported global file. Inherited refusals remain in force. Without a global helper, the marker is removed and ordinary relative-file selection is unchanged.
-  - The `getAuthorization` function that `lib/npm.js` builds from the `//<registry>/:tokenHelper` key, with the dependency floor `^20.1.0`. `publishConfig` filtering, `whoami` and `get-identity` (including endpoint-scoped helpers), `login`, `logout`, `guardAccountRequests`, and the docs.
-- **Size.** 1177 lines added and 15 deleted in `lib/` and `workspaces/config/lib/` (`git diff --numstat ae98c62 3fa93c4 -- lib workspaces/config/lib`, counted on 2026-12-06), 460 of them the runner, 598 the config and its export for children, and 2 the update check that asks no helper. Also 96 lines of docs and 3216 of tests and fixtures.
-- **Proposal rules it carries.** [Trust](phase-1a-token-helper.md#trust), [Where it may be set](phase-1a-token-helper.md#where-it-may-be-set), [How the helper runs](phase-1a-token-helper.md#how-the-helper-runs), [Output and failures](phase-1a-token-helper.md#output-and-failures), [Which requests get the credential](phase-1a-token-helper.md#which-requests-get-the-credential) and [Precedence and commands](phase-1a-token-helper.md#precedence-and-commands), apart from what submission 3 adds.
-- **Tests that pin it.** The `config` and `cli` rows of [Rule by rule](#rule-by-rule) are titles in `workspaces/config/test/` and `test/lib/`, and the `e2e` and `probe` rows are checks in `poc/npm-e2e/run.js` and `poc/platform-probes/run.js`. The runner's tests replace `@npmcli/promise-spawn` with a fake process.
-- **How to try it.** [Reproducing the checks](docs/checks/phase-1a.md#reproducing-the-checks) builds both trees and runs the end-to-end script against a local registry. By hand: put `//localhost:<port>/:tokenHelper=<absolute path of a script that prints a token>` in `~/.npmrc` and run `npm whoami --registry http://localhost:<port>/` with the prototype's npm-registry-fetch under npm.
+Review [trust](phase-1a-token-helper.md#trust), [file selection](phase-1a-token-helper.md#where-it-may-be-set), [execution](phase-1a-token-helper.md#how-the-helper-runs), [output](phase-1a-token-helper.md#output-and-failures), [routes](phase-1a-token-helper.md#which-requests-get-the-credential) and [commands](phase-1a-token-helper.md#precedence-and-commands).
+
+<details>
+<summary>PR 2 draft · config, inheritance, route checks and commands</summary>
 
 #### Pull request text
 
 ```markdown
 feat: add tokenHelper, a program that prints a registry token
 
-**Draft.** This waits for a release of npm-registry-fetch with `opts.getAuthorization` (20.1.0) and raises the dependency floor to `^20.1.0`. When that release exists the only change here is the dependency bump.
+**Draft.** This requires npm-registry-fetch 20.1.0 with `opts.getAuthorization`. The dependency bump to `^20.1.0` is the only release-dependent change.
 
 ## What
 
-`//<registry>/:tokenHelper=<absolute path>` in the user's or the global npmrc names a program that prints the credential for a registry. It is the setting of the same name that pnpm has, and answers the request for a token helper in npm. npm runs the program when it first needs the credential for that registry and sends the output as the `Authorization` header: a raw token as `Bearer <token>`, output that starts with an auth scheme and a space as it is. A `~/.npmrc` written for pnpm then gives npm the same credential.
+`//<registry>/:tokenHelper=<absolute path>` in the user or global npmrc names a program. npm runs it when it first needs a credential for that registry. A raw token becomes `Bearer <token>`. Output beginning with an auth scheme and a space supplies the header as is. npm and pnpm can share a `~/.npmrc` entry for a Bearer token on an HTTPS registry with a helper path free of spaces, dollar signs, percent signs and quotes.
 
 ## Why
 
-Registries that issue short-lived tokens leave npm with a file that goes stale, and every install script can read a token in `.npmrc`. A helper keeps the credential out of the file and fetches a fresh one when it is needed.
+A short-lived token in `.npmrc` goes stale and install scripts can read it. A helper keeps the token out of that file and can fetch a fresh one on demand. Code already running as the user can still run the helper itself.
 
-## How it behaves
+## Which settings npm trusts
 
-- The runner (`lib/utils/token-helper.js`) takes one absolute path with no arguments and refuses anything else, and never prints a value that is not an existing file. A `.cmd` or `.bat` file runs through `cmd.exe` on Windows, and paths containing `%` are refused before `cmd.exe` can expand them.
-- It starts in its own directory with stdin closed, and has 60 seconds and 1 MiB per stream. Its environment lacks the `npm_config_*` variables, `NODE_OPTIONS` as npm set it from a project, and the directories npm put in front of `PATH` for a script.
-- It runs once per registry and helper per process, and not for the weekly check for a newer npm. A failure is `ETOKENHELPER`, names the helper's status and never its output, and no other credential is tried.
-- A helper takes precedence over a token stored in a file for the same registry key, with one warning. A credential supplied on the command line or in the environment, including an OIDC token, disables the helper for that key. The library then selects ordinary credentials as usual.
-- `publish`, `whoami` and `get-identity` count a helper (including ancestor and endpoint-scoped helpers) as a login. `login` refuses, `logout` explains, and account requests refuse endpoint-scoped helpers before running them.
+- Only user and global files can name the program. npm ignores the key with a warning in a project or workspace `.npmrc`, `publishConfig`, the environment and the command line. Registry keys must be fixed. Helper values may expand only `${HOME}` or `${USERPROFILE}`.
+- A project setting `userconfig` disqualifies the user file. A project setting `globalconfig` or `prefix` disqualifies the global file. An untrusted user file cannot choose a trusted global file either.
+- For a non-default file chosen on the command line or through the environment, npm looks for a `package.json` or `.git` from the file's real directory up. Either disqualifies the file. The walk stops before checking home, or continues to the root outside home. The location rule also applies to environment-derived and current-directory-relative selectors in a trusted user file.
 
-## What is refused, and why
+## What a child npm inherits
 
-- A helper is a program npm runs, so only the user may name it. In a project or workspace `.npmrc`, `publishConfig`, the environment and on the command line the key is ignored with a warning. Registry keys must be fixed (no active environment references), and helper values may expand only `${HOME}` or `${USERPROFILE}`.
-- A user or global file does not count when project config chose it (`userconfig` for the user file, `globalconfig` or `prefix` for the global file), or when the command line or the environment chose it (including environment-derived user selectors) and a directory from the file's real path up holds a `package.json` or a `.git`. The walk stops at home. A child npm applies the same rule, and its parent passes on untrusted files (`npm_config_token_helper_untrusted`), exact project export origins (`npm_config_token_helper_project_env`), and any accepted relative global helper file (`npm_config_token_helper_globalconfig`).
-- The credential is not sent over plain `http:` except to this machine, and not while `ca` or `cafile` has its value from the project layer (or `strict-ssl` is `false` there), nor `proxy` or `https-proxy` for an `http:` request: over `https:` a proxy sees only a CONNECT tunnel. The project layer is the project `.npmrc`, a user or global file that was chosen inside a project, the `publishConfig` of a `publish` or `unpublish`, and an environment value for a key that a parent npm named as taken from its project. The helper is not run, and the message names the key and the file.
-- A fresh helper token is often broader than a stored one, which is why these two routes are stricter for a helper. How any credential travels after it is sent is left alone.
+- A child repeats the location check. `npm_config_token_helper_untrusted` identifies untrusted user and global files that contain a helper key. The refusal follows the file even if the child inherits a different path or runs in another checkout, such as a git dependency's clone.
+- Independently, `npm_config_token_helper_project_transport` records route keys from the parent project and `npm_config_token_helper_project_env` records exact export names. When present, the exact names take precedence over the route list, even for an empty list. File and route checks both apply in the child.
+- `npm_config_token_helper_globalconfig` records the actual source of a trusted global helper. A matching marker preserves a trusted user's relative choice in children and grandchildren. Explicit `--globalconfig` or `--prefix` in a child disables the marker. Ordinary npm selection can still pick the exported file. Inherited refusals still apply. Without a global helper, npm removes this marker and leaves relative file selection unchanged.
 
-## How it was tested
+## Request checks
 
-Unit tests in `workspaces/config` and `test/lib` (tap holds 100% on `@npmcli/config`), an end-to-end run of a real npm against a local registry with each refusal beside a control, output and route fuzzing against a model of the rules, platform probes on Linux, macOS and Windows, and every npm/cli suite with and without the change.
+- A helper takes precedence over a stored token at the same key, with one warning. A credential supplied on the command line or in the environment, including an OIDC token, disables the helper for that key and leaves ordinary credential selection in place.
+- A fresh helper token may have broader access than a stored token. Before consulting the cache or running the program, npm refuses plain `http:` outside loopback. It also refuses `ca`, `cafile` or `strict-ssl=false` from the project layer. Project `proxy` and `https-proxy` block an `http:` request only. For `https:` the proxy sees a CONNECT tunnel.
+- The project layer includes the project `.npmrc`, untrusted user and global files, `publishConfig` routes registered by `publish` and `unpublish`, and route values an npm parent exported from its project. The error identifies the offending setting and source. Once selected, the credential travels like a stored one.
 
-## Size
+## Running the helper
 
-1177 lines added and 15 deleted in `lib/` and `workspaces/config/lib/`, 460 of them the runner and 598 the config trust and provenance rules, and 96 lines of docs.
+- The runner takes one absolute path with no arguments. Its diagnostics never show a value that is not an existing file. On Windows `cmd.exe` runs `.cmd` and `.bat` files. npm refuses a percent sign in those paths before the shell can expand it.
+- The helper starts in its own directory with stdin closed, subject to the Windows UNC exception. It has 60 seconds and 1 MiB per stream. npm removes `npm_config_*`, restores the user's original `NODE_OPTIONS` and strips directories npm prepended to `PATH` for scripts.
+- npm caches success and failure per registry key and helper path for the process. The weekly update check skips helpers. `ETOKENHELPER` reports a failed helper's status without quoting its output. npm tries no other credential.
+- `publish`, `whoami` and `get-identity` recognise a helper as a login, including matching ancestor and endpoint keys. `login` refuses and `logout` explains. `guardAccountRequests` refuses endpoint-specific helpers before they run.
+
+## Tests and size
+
+Unit tests cover `workspaces/config` and `test/lib`. tap enforces 100% coverage on `@npmcli/config`. Other checks include a real npm against a local registry with controls for refusals, output and route fuzzing against a model, platform probes on Linux, macOS and Windows, and comparisons of every npm/cli suite with and without the patch.
+
+The patch adds 1177 lines and removes 15 across `lib/` and `workspaces/config/lib/`. The additions include 460 lines for the runner, 598 for config and child exports, and 2 for the update check. It also adds 96 documentation lines and 3216 lines of tests and fixtures.
 
 ## Context
 
 The proposal is [Phase 1a](https://github.com/Filyus/unofficial-npm-credential-provider-rfc/blob/main/phase-1a-token-helper.md), and the rule table with the test behind each rule is in the [implementation notes](https://github.com/Filyus/unofficial-npm-credential-provider-rfc/blob/main/phase-1a-implementation.md#2-npmcli-the-token-helper). I wrote it and will follow up on issues about it.
 ```
 
+</details>
+
 ### 3. npm/cli: the `profile` guard, the 401 hint and the runner's diagnostics
 
-A follow-up that adds `profile` guards and user-facing diagnostics.
+With the second CLI commit applied and an active registry helper, `npm profile enable-2fa` fails with `ETOKENHELPER` before the first request. The follow-up also explains [startup errors](phase-1a-token-helper.md#output-and-failures) and [401 responses](phase-1a-token-helper.md#precedence-and-commands). See the [command tests](#precedence-and-commands).
 
-- **What it contains.** Three groups of changes.
-  - `profile enable-2fa` refuses with `ETOKENHELPER` before its first request (which would start the helper), names the effective helper key and config source without printing the helper value, and guards its account requests against endpoint-scoped helpers.
-  - A 401 from a registry that has a helper says that the registry refused the token the helper printed and to refresh the login or the cache of the tool behind it, instead of suggesting `npm login` (`lib/utils/error-message.js`), following the same longest-key precedence and same-host tarball fallback as `npm-registry-fetch`.
-  - The runner says more about why a helper could not run: a missing `#!` interpreter is named (and a carriage return at the end of the line as the likely cause), status 127 or 9009 says a tool the script calls was not found, a `~` path notes that `${HOME}` is expanded instead, and a `.ps1` or `.js` file on Windows is refused with a pointer to a `.cmd` wrapper.
-- **Size.** 118 lines added and 5 deleted in `lib/` (`git diff --numstat 3fa93c4 9c9563c -- lib`, counted on 2026-12-06), 4 of docs and 136 of tests.
-- **Proposal rules it carries.** The messages of [Output and failures](phase-1a-token-helper.md#output-and-failures), and the 401 and `profile enable-2fa` rows of [Precedence and commands](phase-1a-token-helper.md#precedence-and-commands).
-- **Tests that pin it.** `test/lib/commands/profile.js`, `test/lib/utils/error-message.js`, `test/lib/utils/helper-account-context.js` and `test/lib/utils/token-helper.js`; the rows of [Rule by rule](#rule-by-rule) with Submission 3.
-- **How to try it.** As for submission 2, applied with the second commit of `poc/patches/npm-cli.patch`; run `npm profile enable-2fa` with a helper configured.
+<details>
+<summary>PR 3 draft · profile, 401 responses and startup failures</summary>
 
 #### Pull request text
 
 ```markdown
 feat: explain a tokenHelper in profile, on a 401 and when a helper fails to start
 
-Follow-up to the change that adds `tokenHelper`; it builds on it and is opened after it.
+This follows the `tokenHelper` change. A user who gets a 401 needs to know which tool to refresh. `npm login` cannot change what a helper prints, and a bare `ENOENT` gives little help when a script fails to start.
 
 ## What
 
-- `npm profile enable-2fa` refuses with `ETOKENHELPER` before making a request, names the effective helper key and config source without printing the helper value, and guards its account requests against endpoint-scoped helpers.
-- A 401 from a registry that has a helper says that the registry refused the token the helper printed and to refresh the login or the cache of the tool behind it, matching `npm-registry-fetch` precedence (stopping at a longer stored credential and falling back to the registry key for same-host tarballs). It no longer suggests `npm login`, which does not change what a helper prints.
-- The runner says more about why a helper could not run. A script whose `#!` interpreter is missing names it, with a note that a carriage return at the end of the line is the likely cause. Exit status 127 or 9009 says that a tool the script calls was not found and to give its absolute path. A `~` path points to `${HOME}`, and a `.ps1` or `.js` file on Windows, which Windows does not start directly, is refused with a pointer to a `.cmd` wrapper.
-
-## Why
-
-A user with a helper should be told what is going on, and not be pointed at `npm login`, which changes nothing a helper prints, or left with a bare `ENOENT`.
+- `npm profile enable-2fa` refuses with `ETOKENHELPER` before making a request. It names the effective helper key and config source without printing the helper value. Account requests also guard against endpoint-scoped helpers.
+- For a 401 where the hint finds a helper, npm names the key whose credential the registry refused. If npm sent the helper output, the user should refresh the login or cache of the tool behind it. An explicit credential may have been sent instead. The lookup stops at a longer stored credential and falls back to the main registry for same-host tarballs.
+- A script with a missing `#!` interpreter names it and flags a trailing carriage return as a likely cause. Status 127 or 9009 points to a missing tool and suggests an absolute path. A `~` path points to `${HOME}`. On Windows a bare `.ps1` or `.js` file is refused with a pointer to a `.cmd` wrapper.
 
 ## Tests and size
 
-Tests for each message and guard in `test/lib/commands/profile.js`, `test/lib/utils/error-message.js`, `test/lib/utils/helper-account-context.js` and `test/lib/utils/token-helper.js` (136 lines). 118 lines added in `lib/`, 4 in the docs. Nothing changes where no helper is configured.
+Tests for the messages and guards add 136 lines in `test/lib/commands/profile.js`, `test/lib/utils/error-message.js`, `test/lib/utils/helper-account-context.js` and `test/lib/utils/token-helper.js`. The patch adds 118 lines in `lib/`, removes 5 and adds 4 in the docs. Behaviour without a configured helper is unchanged.
 
 ## Context
 
-The proposal is [Phase 1a](https://github.com/Filyus/unofficial-npm-credential-provider-rfc/blob/main/phase-1a-token-helper.md#output-and-failures), and the implementation notes are [here](https://github.com/Filyus/unofficial-npm-credential-provider-rfc/blob/main/phase-1a-implementation.md#3-npmcli-the-profile-guard-the-401-hint-and-the-runners-diagnostics).
+See [the proposal](https://github.com/Filyus/unofficial-npm-credential-provider-rfc/blob/main/phase-1a-token-helper.md#output-and-failures) and [the follow-up notes](https://github.com/Filyus/unofficial-npm-credential-provider-rfc/blob/main/phase-1a-implementation.md#3-npmcli-the-profile-guard-the-401-hint-and-the-runners-diagnostics).
 ```
+
+</details>
+
+## How it is checked
+
+<a name="coverage"></a>
+<a name="the-checks"></a>
+<a name="reproducing-the-checks"></a>
+
+[Build both trees and run the tests](docs/checks/phase-1a.md#reproducing-the-checks). For PR 1 alone, use the fetch setup and run `npm test --ignore-scripts` and `npm run eslint --ignore-scripts` in that tree. tap requires 100% coverage there. The [verification guide](docs/checks/phase-1a.md#coverage) explains which CLI jobs enforce coverage, the platform matrix and the checks retired at the phase split.
+
+<details>
+<summary>How to reproduce the patch sizes</summary>
+
+Count added lines in `lib/` and `workspaces/config/lib/`. [The claims check](poc/claims/check.js) compares the commit IDs and additions in the submissions table with the mbox patches. The original counts used these commands in the prototype branches (the patches can acquire new commit IDs when applied).
+
+```sh
+# npm-registry-fetch, 2026-11-20
+git diff --numstat 6b4159a 2dc6788 -- lib
+# npm/cli, 2026-12-06
+git diff --numstat ae98c62 3fa93c4 -- lib workspaces/config/lib
+git diff --numstat 3fa93c4 9c9563c -- lib
+```
+
+</details>
 
 ## Rule by rule
 
-Each statement of Phase 1a about the prototype is pinned to a test or a check, written as `kind: text`. The Submission column holds the number of the submission in the [table above](#submissions) whose code makes the rule true, and two numbers where the rule is split between them. [`poc/claims/check.js`](poc/claims/check.js) confirms in CI that each one still exists, so a renamed or deleted test fails instead of leaving a claim without evidence.
+Suppose a user sets `//registry.example/team/:tokenHelper=/opt/bin/team-token` in `~/.npmrc`. A request for `https://registry.example/team/pkg` illustrates how the two patches work together. Each table below links a decision to its [submission](#submissions) and the evidence for it.
 
-What the check proves: it finds the text as a substring of the files of its kind. It does not run the test, and finding the text does not show that the test asserts what the row says: that is for the row's wording and for a reader of the test.
+<details>
+<summary>How to read the evidence column</summary>
 
-Kinds: `fetch` is a test title in npm-registry-fetch `test/auth.js`; `config` a test title in npm-cli `workspaces/config/test/`; `cli` a test title in npm-cli `test/lib/`; `e2e` a scenario or a check in [`poc/npm-e2e/run.js`](poc/npm-e2e/run.js); `probe` a check (not an `info` line) in [`poc/platform-probes/run.js`](poc/platform-probes/run.js); `py` a test in [`tests/`](tests), as `module.test_name` or `module.Class.test_name`; `spec` a key of [`spec/policy-v1.json`](spec/policy-v1.json).
+[The claims check](poc/claims/check.js) looks up each `kind: text` reference in the corresponding source. It can catch a renamed or missing test. A text match alone cannot tell you whether a test passes or asserts the stated rule.
+
+`fetch` names a test in npm-registry-fetch's `test/auth.js`. `config` and `cli` refer to `workspaces/config/test/` and `test/lib/` in npm/cli. `e2e` refers to a [local registry scenario](poc/npm-e2e/run.js) and `probe` to a [platform check](poc/platform-probes/run.js), excluding `info` lines. `py` names a [Python module or test](tests) (`module.test_name` or `module.Class.test_name`). `spec` names a [policy key](spec/policy-v1.json).
+
+</details>
 
 ### Where `tokenHelper` may come from
+
+Only trusted user and global files can name `/opt/bin/team-token`. A repository can request a package from this registry. Its own `.npmrc` cannot supply a helper, even indirectly by choosing another config file.
+
+<details>
+<summary>Accepted keys, ignored settings and expansion</summary>
 
 | Claim | Submission | Evidence |
 |---|---|---|
 | Honoured from user and global config only; ignored with a warning in project config, env and cli | 2 | `config: tokenHelper is honored only from user and global config`, `e2e: project-config` |
-| Command identity and helper guards match ancestor helper keys with library precedence, ignore unsupported slashless keys, and report the actual helper key/source; stored-only lookup behavior is preserved | 2, 3 | `config: getCredentialsByURI finds the effective helper under ancestor keys` |
-| Exact project export origins survive normalization, escaping and delayed type conversion without falsely refusing the parent's inactive route; actual export winners control child provenance and no-helper exports are unchanged | 2 | `config: inactive project aliases retain route provenance through child environments`, `config: actual trusted export winner supersedes the legacy current-route marker`, `config: pending raw environment names survive intermediate loads without a helper`, `config: no-helper exports are unchanged and project metadata cannot forge inheritance` |
+| `publishConfig` cannot supply a helper | 2 | `cli: publishConfig cannot supply a tokenHelper`, `e2e: publishConfig-helper` |
+| pnpm's unscoped, slash-less and per-package-scope forms are warned about and not fatal, each with the line to write | 2 | `config: pnpm-only tokenHelper forms get a pointer to the registry form and are not fatal`, `config: the unscoped form names the key for the registry the same file sets`, `config: the slashless key, as pnpm documents it, names the key to write` |
+| What `getAuthorization` is made from is the trusted map only; a `//<registry>/:tokenHelper` key among the options is not a helper | 2 | `config: as tokenHelpers, never as a config key`, `cli: flatOptions.getAuthorization runs the token helper of user config`, `cli: flatOptions has no getAuthorization without a token helper` |
+| A trusted `tokenHelper` value expands only `${HOME}` and `${USERPROFILE}` (case-insensitive on Windows); active `${INIT_CWD}`, `${PWD}`, `npm_config_*` and custom references are refused, while an escaped reference stays literal under npm's config syntax | 2 | `config: a tokenHelper value may reference only user home variables`, `e2e: a trusted tokenHelper value using INIT_CWD cannot select a helper from the parent repository, and sends no credential` |
+| A rejected helper entry cannot leave another registry's helper without its project route protection, regardless of entry order; invalid entries do not disable valid sibling helpers or their precedence over stored credentials | 2 | `config: an unsafe helper entry preserves other registries and their route protection` |
+| Helper registry keys contain no active environment references, including in their host, path or suffix; escaped references remain literal | 2 | `config: tokenHelper registry keys cannot expand environment variables` |
+
+</details>
+
+<details>
+<summary>File locations, selectors, defaults and links</summary>
+
+| Claim | Submission | Evidence |
+|---|---|---|
 | Selector trust comparisons follow the last raw key after exactly one expansion. An escaped project key that activates later in an environment layer remains subject to location validation; a user selector key or path consuming a defined environment value, or resolved relative to the current directory, applies the helper location rule unless the exact inherited helper file was already accepted. `${HOME}`, `${USERPROFILE}` and home-relative `~/` paths retain user ownership | 2 | `config: expanded environment selector aliases are checked at their effective last value`, `config: environment-materialized user selectors apply the helper location rule`, `config: environment-materialized user selector values apply the helper location rule`, `config: last expanded user selector aliases preserve an inherited global helper`, `config: a relative globalconfig= or prefix= in a trusted user file applies the helper location rule` |
 | The user file is not trusted when project config sets `userconfig`, and the global file when it sets `globalconfig` or `prefix`, however the key is spelled after `${VAR}` expansion; each key distrusts only the file whose path it chooses, so a project `prefix=` leaves the user file and the settings in it, its `cafile` among them, the user's own; the same settings from the command line or the environment are the user's own, subject to the location rule in the next rows | 2 | `config: a user or global file that project config chose cannot configure a tokenHelper`, `config: userconfig spelled through an expansion`, `config: a project prefix does not make the user`, `config: the same settings from the command line are the user`, `e2e: project-redirects-userconfig`, `e2e: child-project-globalconfig`, `e2e: project-prefix-leaves-the-user-file` |
 | A user or global file whose path the command line or the environment chose is not trusted when a directory from the real path of the file up holds a `package.json` or a `.git`: `--userconfig` or `NPM_CONFIG_USERCONFIG` into the checkout, `npm ci --prefix sub`, `npm --prefix client ci` from the root with a userconfig there, `NPM_CONFIG_PREFIX` or `PREFIX` into it, a link from outside. The warning names the directory and the mark | 2 | `config: a user or global file that the command line or the environment put inside the project is not trusted`, `config: --userconfig into the checkout`, `config: NPM_CONFIG_USERCONFIG into the checkout, as a CI job writes it`, `config: npm ci --prefix sub: the global file is sub/etc/npmrc`, `config: NPM_CONFIG_PREFIX into the checkout`, `config: PREFIX into the checkout`, `config: --globalconfig into the checkout`, `config: npm --prefix client ci from the repository root, with a userconfig at the root`, `config: a workspace of a monorepo: the root of the repository counts`, `config: a link from outside the project to a file inside it`, `e2e: prefix-sub-global-file`, `e2e: env-userconfig-into-the-checkout`, `e2e: env-prefix-into-the-checkout`, `e2e: prefix-client-env-userconfig-at-root`, `e2e: userconfig-flag-into-the-checkout` |
@@ -187,64 +233,112 @@ Kinds: `fetch` is a test title in npm-registry-fetch `test/auth.js`; `config` a 
 | A chosen file that is there and is no regular file, or has no real path (a pipe: `NPM_CONFIG_USERCONFIG=<(cat .npmrc)`, `--userconfig /dev/stdin`, which macOS resolves to itself; a device; a path npm cannot resolve), is refused, not trusted, because npm cannot tell where it comes from; a file that is not there has no key to refuse, and a copy of the repository's file at a path outside any project stays the boundary R5 | 2 | `config: a chosen file that is there and has no real path is refused`, `config: a path that is not a file is no file to place, and holds nothing to refuse` |
 | A user file that was refused (the project chose it, or it lies in the checkout) names no global file: a `globalconfig=` or `prefix=` in it makes the global file untrusted too, and a child npm refuses that file as well | 2 | `config: a global file that a refused user file names cannot configure a tokenHelper`, `config: a user file that the environment put inside the checkout`, `config: a user file that is the user\'s own names its global file`, `config: a child npm refuses it too`, `e2e: user-file-names-global`, `e2e: user-file-names-global-control`, `e2e: user-file-names-global-env` |
 | `DESTDIR`, which moves the default global prefix on Unix, is a choice of the global file like `PREFIX`: the file is refused when it lies in a project | 2 | `config: DESTDIR into the checkout moves the global file there`, `e2e: destdir-into-the-checkout`, `e2e: destdir-into-the-checkout-control` |
-| What the user's own, trusted file sets for `globalconfig` or `prefix` at an absolute or home-relative path, or a relative path outside any repository, is not a choice either, though a parent npm exports it and a child reads it back from the environment; a relative path resolving inside a repository, or the same value from a user file chosen inside a project or another prefix on the command line, still is one | 2 | `config: a prefix or global file of the user\'s own file is not a choice`, `config: a relative globalconfig= or prefix= in a trusted user file applies the helper location rule` |
-| `unpublish` sets the route of its manifest's `publishConfig` for each manifest, with an empty one when it has none, as `publish` does, so the route of one workspace does not stay for the next | 2 | `cli: the publishConfig route of one manifest does not stay for the next` |
-| The limit of 1 MiB counts each of stdout and stderr, and a run is cached by the registry key and the helper path | 2 | `cli: the size limit is for each stream, not for the two together`, `cli: the helper path is part of what is cached: two helpers run, each once` |
 | The walk ends unchecked at the real home directory, and goes to the filesystem root for a file that is not below home: `~/.npmrc.work` and `~/.config/npm/npmrc` are the user's even when home holds a `package.json` or a `.git`, a file outside home with no mark above it is the user's, a home that is a filesystem root or not there stops nothing, and a default path with `HOME` set to the checkout is the user's | 2 | `config: a file that no project holds is the user`, `config: home is never looked at`, `config: a home that is a root or is not there`, `config: a default path and a home that is the checkout`, `e2e: located-below-home`, `e2e: located-outside-home`, `e2e: located-home-with-package-json`, `py: test_token_helper.ContainingProjectTests.test_home_is_never_looked_at`, `py: test_token_helper.ContainingProjectTests.test_a_file_outside_home_is_walked_to_the_root`, `py: test_token_helper.ContainingProjectTests.test_a_home_that_is_a_root_or_is_not_there_stops_nothing` |
 | A file chosen inside a git-managed dotfiles directory below home is refused (a false refusal the limits name), with the directory and the remedy | 2 | `config: a git-managed dotfiles directory below home`, `e2e: located-dotfiles-git`, `py: test_token_helper.ContainingProjectTests.test_a_git_directory_below_home_is_refused` |
-| A child npm applies the location rule itself, and its parent names the user and global files it did not trust and that hold a `tokenHelper` key in `npm_config_token_helper_untrusted`; the child distrusts them whatever path its environment gives. This covers a nested npm in another project (the install that prepares a git dependency), which has no project `.npmrc` that names the file and no mark above it: `userconfig=${HOME}/.npmrc` with a proxy, and a tree with no marks whose `.npmrc` chooses a file with a helper. Nothing is exported without a helper key. The route list below is separate; a child honours both | 2 | `config: a user or global file that project config chose cannot configure a tokenHelper`, `config: a child npm keeps distrusting files its parent did not trust`, `config: a nested npm in another project trusts what its parent distrusted only with no marker`, `config: a child npm with both markers of its parent honours each`, `config: a child npm is told which config files the parent did not trust for a token helper`, `e2e: parent-runs-child`, `e2e: child-project-globalconfig`, `e2e: child-outside-the-project-file-in-the-repository`, `e2e: the helper of a file the project chose is not run in a child that stays in the project, though the file is outside the repository`, `e2e: git-dependency-user-file`, `e2e: git-dependency-userconfig`, `e2e: git-dependency-globalconfig`, `e2e: git-dependency-prefix` |
-| npm started by a repository's scripts (`npm run` in the repository or a workspace, `npm exec -c`) gets no helper from a file in the repository, and none from a file the project chose, whether it stays in the project or leaves it for another (the case that was a limit while the marker was retired) | 2 | `e2e: the child npm reaches the registry`, `e2e: the repository file supplies no credential to it`, `e2e: a child that starts npm outside the project reaches the registry`, `e2e: and gets no credential from the repository file: it lies in the repository, which the location rule sees from the file`, `e2e: the child that starts npm outside the project reaches the registry`, `e2e: and does not run the helper of a file outside the repository that the project chose: the parent refused it and said so in the environment` |
-| `publishConfig` cannot supply a helper | 2 | `cli: publishConfig cannot supply a tokenHelper`, `e2e: publishConfig-helper` |
-| pnpm's unscoped, slash-less and per-package-scope forms are warned about and not fatal, each with the line to write | 2 | `config: pnpm-only tokenHelper forms get a pointer to the registry form and are not fatal`, `config: the unscoped form names the key for the registry the same file sets`, `config: the slashless key, as pnpm documents it, names the key to write` |
-| What `getAuthorization` is made from is the trusted map only; a `//<registry>/:tokenHelper` key among the options is not a helper | 2 | `config: as tokenHelpers, never as a config key`, `cli: flatOptions.getAuthorization runs the token helper of user config`, `cli: flatOptions has no getAuthorization without a token helper` |
 
-### Running the helper
+</details>
+
+<details>
+<summary>What child processes inherit across checkouts</summary>
 
 | Claim | Submission | Evidence |
 |---|---|---|
-| A helper's output becomes the same Authorization value in the runner and in the Python model, or is refused by both, and a refusal quotes none of it; a `tokenHelper` value is accepted or refused (not absolute, arguments, not found) the same way by both, on a tree of real files | 2 | [`tests/fuzz_helper.py`](tests/fuzz_helper.py), run in the `prototype` workflow on each OS and Node version |
-| An absolute path with no arguments; anything else refused with `ETOKENHELPER` and a message that says what to do: a two-line script for arguments, an absolute path for a bare name, a `.cmd` wrapper for a `.ps1` or `.js` file on Windows | 2, 3 | `cli: values that are not an absolute path with no arguments say what to do`, `probe: a .ps1 helper is refused and a .cmd wrapper suggested`, `probe: a .js helper is refused and a .cmd wrapper suggested` |
-| A trusted `tokenHelper` value expands only `${HOME}` and `${USERPROFILE}` (case-insensitive on Windows); active `${INIT_CWD}`, `${PWD}`, `npm_config_*` and custom references are refused, while an escaped reference stays literal under npm's config syntax | 2 | `config: a tokenHelper value may reference only user home variables`, `e2e: a trusted tokenHelper value using INIT_CWD cannot select a helper from the parent repository, and sends no credential` |
-| A rejected helper entry cannot leave another registry's helper without its project route protection, regardless of entry order; invalid entries do not disable valid sibling helpers or their precedence over stored credentials | 2 | `config: an unsafe helper entry preserves other registries and their route protection` |
-| Helper registry keys contain no active environment references, including in their host, path or suffix; escaped references remain literal | 2 | `config: tokenHelper registry keys cannot expand environment variables` |
+| Exact project export origins survive normalization, escaping and delayed type conversion without falsely refusing the parent's inactive route; actual export winners control child provenance and no-helper exports are unchanged | 2 | `config: inactive project aliases retain route provenance through child environments`, `config: actual trusted export winner supersedes the legacy current-route marker`, `config: pending raw environment names survive intermediate loads without a helper`, `config: no-helper exports are unchanged and project metadata cannot forge inheritance` |
+| What the user's own, trusted file sets for `globalconfig` or `prefix` at an absolute or home-relative path, or a relative path outside any repository, is not a choice either, though a parent npm exports it and a child reads it back from the environment; a relative path resolving inside a repository, or the same value from a user file chosen inside a project or another prefix on the command line, still is one | 2 | `config: a prefix or global file of the user\'s own file is not a choice`, `config: a relative globalconfig= or prefix= in a trusted user file applies the helper location rule` |
+| A child npm applies the location rule itself, and its parent names the user and global files it did not trust and that hold a `tokenHelper` key in `npm_config_token_helper_untrusted`; the child distrusts them whatever path its environment gives. This covers a nested npm in another project (the install that prepares a git dependency), which has no project `.npmrc` that names the file and no mark above it: `userconfig=${HOME}/.npmrc` with a proxy, and a tree with no marks whose `.npmrc` chooses a file with a helper. Nothing is exported without a helper key. The [route list](#which-requests-get-the-credential) is separate; a child honours both | 2 | `config: a user or global file that project config chose cannot configure a tokenHelper`, `config: a child npm keeps distrusting files its parent did not trust`, `config: a nested npm in another project trusts what its parent distrusted only with no marker`, `config: a child npm with both markers of its parent honours each`, `config: a child npm is told which config files the parent did not trust for a token helper`, `e2e: parent-runs-child`, `e2e: child-project-globalconfig`, `e2e: child-outside-the-project-file-in-the-repository`, `e2e: the helper of a file the project chose is not run in a child that stays in the project, though the file is outside the repository`, `e2e: git-dependency-user-file`, `e2e: git-dependency-userconfig`, `e2e: git-dependency-globalconfig`, `e2e: git-dependency-prefix` |
+| npm started by a repository's scripts (`npm run` in the repository or a workspace, `npm exec -c`) gets no helper from a file in the repository, and none from a file the project chose, whether it stays in the project or leaves it for another (the case that was a limit while the marker was retired) | 2 | `e2e: the child npm reaches the registry`, `e2e: the repository file supplies no credential to it`, `e2e: a child that starts npm outside the project reaches the registry`, `e2e: and gets no credential from the repository file: it lies in the repository, which the location rule sees from the file`, `e2e: the child that starts npm outside the project reaches the registry`, `e2e: and does not run the helper of a file outside the repository that the project chose: the parent refused it and said so in the environment` |
 | A trusted global helper's actual file and trust survive relative user-file choices outside any repository through child and grandchild npm, including a version-managed prefix; relative user-file choices resolving inside a repository, absent or mismatched markers, explicit CLI choices and inherited refusals grant no trust. Without a global helper ordinary relative config selection is unchanged | 2 | `config: a relative globalconfig= in a trusted user file: a child npm uses the exported file`, `config: a relative trusted-user prefix retains version-managed global helper trust`, `config: a relative globalconfig without a global helper retains upstream file selection`, `config: only a trusted global helper exports its selected config file`, `e2e: rel-globalconfig-in-repo`, `e2e: rel-prefix-in-repo` |
-| On Windows, a `.cmd` or `.bat` path containing `%` is refused before `cmd.exe` can expand it | 2 | `cli: a Windows .cmd path with percent signs is refused before cmd.exe expands it`, `e2e: a .cmd helper path that cmd.exe could expand is refused before the helper runs` |
-| A value that is not an existing file is never printed, in the refusals, the failures, `login`, `logout` and the config warnings: the message names the key and says the value is not shown (a pasted base64 token with `/` included) | 2 | `cli: a value that is not an existing file is never shown`, `cli: tokenHelper that is not a file is not shown`, `cli: tokenHelper logout does not show a value that is not a file`, `config: pnpm-only tokenHelper forms get a pointer to the registry form and are not fatal`, `e2e: pasted-token-is-not-shown`, `e2e: pasted-token-login` |
-| `.cmd`/`.bat` through `cmd.exe` on Windows only; a directory longer than 258 characters refused there; `& ^ ; ( ) ' , =`, spaces and non-ASCII in the directory reach the helper unchanged and inject nothing | 2 | `cli: a Windows .cmd or .bat helper runs through cmd.exe with a quoted path`, `cli: a long path is fine where Windows is not involved`, `probe: a helper in a directory longer than 258 characters is refused with a reason`, `probe: is refused with a reason`, `probe: runs as itself, in its own directory`, [`poc/helper-fuzz/names.js`](poc/helper-fuzz/names.js) (helpers named with `& ^ ( ) , ; = '` and spaces, in directories named so, run as themselves and nothing else; on Linux and macOS names with `$ ` ; & | ' " * ? [`, a newline or a leading dash are only names) |
-| On Windows a helper path through a directory with a space, in another letter case, with forward slashes or through an 8.3 short name runs the file it names; one with a trailing space or dot or a slash after the file name is refused; none runs another file beside it, on NTFS and on an SMB share | 2 | `probe: a .cmd helper in a directory with a space in its name is refused or runs that file`, `probe: a helper path with a trailing space, where a file with that name exists beside the decoy, is refused or runs the file it names`, `probe: a helper path with a trailing dot, where a file with that name exists beside the decoy, is refused or runs the file it names`, `probe: a helper path with a slash after the file name is refused or runs nothing`, `probe: a helper path in another letter case is refused or runs that file`, `probe: a helper path through an 8.3 short directory name is refused or runs that file` |
-| A `.cmd` or `.bat` helper on an SMB share (`\\host\share`) starts in the Windows directory, not its own: cmd.exe takes no UNC working directory. It is still not the repository | 2 | the SMB run of the platform probes (`info a .cmd helper in … started in`) |
-| Starts in its own directory with stdin closed | 2 | `cli: the helper has no input, its own directory and its own environment`, `probe: runs as itself, in its own directory` |
-| No `npm_config_*` variables; `NODE_OPTIONS` as the user's environment had it when npm started, or absent; a `NODE_OPTIONS` an npm started by npm inherited from its parent's config is npm's too, recognised by being equal to `npm_config_node_options`. `EDITOR`, `NODE_ENV` and `COLOR` are not removed: none carries code or a credential into a helper | 2 | `cli: the environment`, `e2e: project-node-options`, `e2e: the repository code never ran in the helper`, `e2e: nested-node-options`, `e2e: the child npm sends the helper token`, `e2e: nested-node-env-and-color`, `e2e: and got the NODE_ENV and the COLOR its environment holds, which npm does not remove`, `e2e: control: the user\'s own NODE_OPTIONS reaches the helper` (the same repository code fires where the value is the user's, so the file it leaves, and its path, are seen to work) |
-| `PATH` without what npm put in front of it for a script (run-script's block of `node_modules/.bin` directories and its `node-gyp-bin`, a nested run's repeat, the `node_modules/.bin` of the working directory and its parents); a `node_modules/.bin` the user put on `PATH` elsewhere stays; exit 127 or 9009 names the reason | 2, 3 | `cli: PATH loses what npm added for a script`, `cli: a signal, a missing tool and a spawn error each say what happened` (unit tests of the environment built, not a run of a script calling a shadowed tool) |
-| A helper that runs npm gets an npm that fails with `ETOKENHELPER` where it would have run a helper (the guard is `NPM_INTERNAL_TOKEN_HELPER_RUNNING`, a name nobody sets by accident); an npm that needs no helper is unaffected | 2 | `cli: nothing runs for a registry without a helper`, `cli: a helper\'s own npm fails instead of running a helper`, `e2e: recursion-guard`, `e2e: and failed with ETOKENHELPER, saying a token helper` |
-| Lazily, once per registry per process, failures cached; a refusal of the value is cached with them, so the file system is looked at once | 2 | `cli: one run per registry, and a failure counts`, `cli: a refusal is looked up once per registry` |
-| A helper configured with an npm-registry-fetch that cannot ask for it fails the command with `ETOKENHELPER`, except `config`, `help` and `completion`; the dependency floor is `^20.1.0` | 1, 2 | `cli: a token helper with an npm-registry-fetch that cannot ask for it fails loudly`, `fetch: getAuth says it serves opts.getAuthorization` |
-| Not for `--offline` | 1 | `fetch: is not asked offline or with forceAuth` |
-| Abort covers the authorization wait: pre-abort starts no callback, mid-wait abort rejects promptly, no late result sends a request or queries further keys, and signal and body-error listeners are removed on settlement. Already-running callback work is not canceled | 1 | `fetch: abort signals also cover the authorization wait`, `fetch: the body error listener is removed after settling` |
-| Raw token → `Bearer`; output starting with a scheme used as is; trimmed, BOM removed (pnpm's install path trims the end only; npm trims the start too, for the BOM); the mapping follows pnpm's rule as read in [its source](https://github.com/pnpm/pnpm/blob/fe4a0c232384289de82be3d502896ca7e070050c/pnpm11/network/auth-header/src/getAuthHeadersFromConfig.ts#L103-L112) | 2 | `cli: a raw token is sent as a Bearer token, a scheme as it is` |
-| Output that is not a valid header value refused without quoting it | 2 | `cli: output that is not a header value is refused without quoting it` |
-| 60 s deadline; SIGTERM then SIGKILL 2 s later; whole tree on Windows (the last by `taskkill /pid N /T /F`: the test injects `taskkill`, so it pins the command line and the fallback to ending the process, not that a real process tree dies); a helper that already exited is not signalled | 2 | `cli: the time limit: SIGTERM, then SIGKILL, and the request fails at once`, `cli: on Windows the whole process tree is ended`, `cli: a helper that already exited is not signalled` |
-| More than 1 MiB on either stream ends the helper at once, and what it writes later is ignored | 2 | `cli: an overflow of either stream ends the helper at once`, `cli: a late result after the helper was stopped is ignored` |
-| Read 250 ms more after exit while a background process holds stdout, and not wait for the process | 2 | `cli: a helper that left a process holding its pipes does not keep npm waiting` |
-| A missing `#!` interpreter is named; status 127 or 9009 says a tool was not found | 3 | `cli: a missing #! interpreter is named`, `probe: a missing #! interpreter is named` |
-| stderr shown as warnings when the helper fails and at `verbose` when it works; the helper's exact token, and what follows its scheme, replaced by `***` | 2 | `cli: stderr: the exact token is hidden, warn on failure, verbose on success`, `e2e: the helper token echoed on stderr is hidden`, [`tests/fuzz_helper.py`](tests/fuzz_helper.py) (the runner's logged lines against the helper's token, whole and without its scheme, in random shapes of output and stderr; measured once, recorded 2026-10-18 for the pre-split masking, not re-run by CI, which runs the fuzzer for 20 s with a seed of its own) |
-| A failure is `ETOKENHELPER`, its message names the helper's status and it carries the `signal`, never the output; npm exits as for any of its errors, not with the helper's status; no other credential is tried | 2 | `cli: a failure names the helper, carries signal and never the output`, `cli: a failing helper does not set npm`, `e2e: view fails with ETOKENHELPER`, `e2e: npm exits with its own status`, `e2e: no request is sent, with the stored token or without` |
+
+</details>
 
 ### Which requests get the credential
+
+The library tries the longest URL key first. If the search reaches `/team/` and the helper is eligible, npm checks the route before using even a cached helper result. A project `cafile` blocks this HTTPS request. A project proxy alone would block only an HTTP request. A refusal stops the request before the helper runs.
+
+<details>
+<summary>Key order, request bodies, offline mode and cancellation</summary>
 
 | Claim | Submission | Evidence |
 |---|---|---|
 | The seam is called with `{ regKey, uri }`, asks for the registry keys a stored credential would be looked up under, longest first, then the registry's for a URL on its host, and for no other host; it stops at a stored credential that sets `Authorization`, not at a certificate and key alone (mTLS) | 1 | `fetch: is given an object with the key and the URL of the request`, `fetch: an mTLS pair at a longer key does not shadow the function at a shorter one`, `fetch: is asked for the keys a stored credential would match, longest first`, `fetch: a tarball on the registry host is matched through the registry keys`, `fetch: a tarball on another host is not matched through the registry` |
 | The value is the header as returned; an error from the function rejects the request as it is; a body that fails while it runs rejects the request, and a stream is sent after it | 1 | `fetch: the value is the header, as is`, `fetch: an error from the function rejects the request as it is`, `fetch: a body that fails while the function runs rejects the request`, `fetch: a body that is a stream is sent after the function is done` |
 | After it is sent the credential travels as a stored `_authToken` does: a redirect to another host name and a tarball on another host or port treat the helper's token as they treat a stored one | 1 | `e2e: the request reached the other host`, `e2e: it carries what a stored token would` |
+| With a helper configured, missing callback support causes `ETOKENHELPER`. The guard in `lib/npm.js` exempts `config`, `get`, `set`, `help`, `help-search` and `completion`. The CLI test exercises `whoami`, `config`, `c` and `get`. The dependency floor is `^20.1.0` | 1, 2 | `cli: a token helper with an npm-registry-fetch that cannot ask for it fails loudly`, `fetch: getAuth says it serves opts.getAuthorization` |
+| Not for `--offline` | 1 | `fetch: is not asked offline or with forceAuth` |
+| Abort covers the authorization wait: pre-abort starts no callback, mid-wait abort rejects promptly, no late result sends a request or queries further keys, and signal and body-error listeners are removed on settlement. Already-running callback work is not canceled | 1 | `fetch: abort signals also cover the authorization wait`, `fetch: the body error listener is removed after settling` |
+
+</details>
+
+<details>
+<summary>Loopback, TLS settings, proxies and publishConfig</summary>
+
+| Claim | Submission | Evidence |
+|---|---|---|
 | A request over plain `http:` to a host that is not this machine (`localhost`, `127.0.0.0/8`, `[::1]`) is refused with `ETOKENHELPER` naming the host, and the helper is not run; over loopback the helper runs. A stored token goes over the same `http:` registry, which is the control | 2 | `cli: the helper\'s credential is not sent over plain http, except to this machine`, `e2e: http-invalid-host-helper`, `e2e: http-localhost-helper`, `e2e: http-registry-helper`, `e2e: control: a stored token goes over the same http: registry, which answers`, `py: test_token_helper.TokenHelperRouteTests.test_plain_http_to_a_host_that_is_not_this_machine_is_refused`, `py: test_token_helper.TokenHelperRouteTests.test_loopback_is_allowed_over_http`, `py: test_helper_differential.HarnessTests.test_a_runner_that_sends_over_any_http_is_found` |
 | `ca` and `cafile` from a project `.npmrc`, or `strict-ssl=false` there, refuse the helper, which is not run, with the keys and the file named; `proxy` and `https-proxy` do so for an `http:` request only, since over `https:` a proxy sees a CONNECT tunnel and the credential travels inside it (a `ca` beside the proxy still refuses). Each alone does, and the same keys from the command line, the user's files or the defaults do not. A stored token goes through the project's proxy, which is the control | 2 | `cli: the helper\'s credential is not sent over a route that a project chose`, `cli: a project proxy refuses an http request, not an https one`, `cli: the helper, the route a project chose and a credential for this run`, `config: a project\'s proxy, CA and strict-ssl are reported with their file, an override is not`, `e2e: project-proxy-helper`, `e2e: project-https-proxy-helper`, `e2e: project-cafile-helper`, `e2e: project-strict-ssl-helper`, `e2e: control: a project\'s proxy does not refuse the helper for an https: request: the helper runs, and the proxy is asked for a CONNECT tunnel`, `e2e: and the credential is not in anything the proxy saw: it would travel inside the tunnel`, `e2e: a project\'s ca refuses the helper for an https: request, which is not run`, `e2e: env-https-proxy-helper`, `e2e: flag-https-proxy-helper`, `e2e: control: a stored token goes through the repository`, `py: test_token_helper.TokenHelperRouteTests.test_a_route_a_project_chose_is_refused_and_the_same_from_the_user_is_not`, `py: test_token_helper.TokenHelperRouteTests.test_a_project_proxy_refuses_an_http_request_not_an_https_one`, `py: test_helper_differential.HarnessTests.test_a_runner_that_ignores_the_route_a_project_chose_is_found`, `py: test_helper_differential.HarnessTests.test_a_runner_that_refuses_a_project_proxy_over_https_is_found` |
 | A route key whose value comes from the environment counts as the project's when a parent npm listed it in `npm_config_token_helper_project_transport` as taken from its project, whatever directory the child runs in: a child npm in the repository, and one in another project (the install that prepares a git dependency), refuse it and pass the list on. A value not listed is the user's, even where a `.npmrc` holds it. The list is exported only when a helper is configured; a token in a project file is not exported. | 2 | `config: a child npm treats what its parent took from a project as the project\'s`, `config: a project\'s proxy is passed to a child npm, which keeps refusing it`, `config: a child npm\'s environment holding its parent\'s project values`, `config: a nested npm in another project keeps refusing its parent\'s project route`, `config: a child npm is told which project settings choose the route of a request, when a token helper is configured`, `config: a child npm with both markers of its parent honours each`, `config: a nerf-darted credential in config is not exported, so it cannot reach a child as an environment value`, `e2e: child-route-from-the-project`, `e2e: child-route-from-the-user`, `e2e: child-route-from-the-user-proxy`, `e2e: child-route-control`, `e2e: git-dependency-control`, `e2e: git-dependency-proxy`, `e2e: git-dependency-ca` |
 | A user or global file that the command line or the environment chose inside a project (GitLab's `NPM_CONFIG_USERCONFIG=$CI_PROJECT_DIR/.npmrc`), or that a project's setting selected, is the project layer for the route keys: its `ca` or `strict-ssl=false` refuses the helper, with the file named. The same file outside the repository is the user's | 2 | `config: a file chosen inside a project is the project layer for the route`, `e2e: env-userconfig-in-the-checkout-route`, `e2e: env-userconfig-outside-route` |
 | `publish` and `unpublish` register the `publishConfig` route values (`proxy`, `https-proxy`, `ca`, `cafile`, `strict-ssl`) when they read the manifest, and the same per-request check sees them: a request for a registry a helper serves is refused with the helper not run, naming the `publishConfig`; each manifest sets them anew; with an OIDC token in use the helper is never asked, so nothing is refused | 2 | `config: publishConfig route settings count as the project\'s`, `cli: publishConfig route settings reach the tokenHelper check`, `cli: a CA in publishConfig`, `cli: a proxy in publishConfig`, `cli: publishConfig and an OIDC token`, `e2e: publishConfig-ca-helper`, `e2e: publishConfig-proxy-helper`, `e2e: control: the same publish without a route key in publishConfig runs the helper, and the PUT carries its token` |
+| `unpublish` sets the route of its manifest's `publishConfig` for each manifest, with an empty one when it has none, as `publish` does, so the route of one workspace does not stay for the next | 2 | `cli: the publishConfig route of one manifest does not stay for the next` |
 | The checks are made for every request, before the cache and before the program starts: `run-credential`, then `plain-http`, then `project-route`, else the helper starts once | 2 | `py: test_token_helper.TokenHelperRouteTests.test_the_http_refusal_comes_before_the_route_refusal`, `py: test_token_helper.TokenHelperRouteTests.test_a_credential_given_for_the_run_is_used_whatever_the_route`, `py: fuzz_helper`, `py: test_helper_differential.RunnerTests.test_the_runner_and_the_model_agree_and_nothing_leaks` |
 
+</details>
+
+### Running the helper
+
+On the first eligible request, npm runs `/opt/bin/team-token` with no arguments and closed stdin. If it prints `sample-token`, npm sends `Authorization: Bearer sample-token`. The process caches success or failure for this key and path. A helper failure stops the request with `ETOKENHELPER`.
+
+<details>
+<summary>Paths, working directory and Windows wrappers</summary>
+
+| Claim | Submission | Evidence |
+|---|---|---|
+| An absolute path with no arguments; anything else refused with `ETOKENHELPER` and a message that says what to do: a two-line script for arguments, an absolute path for a bare name, a `.cmd` wrapper for a `.ps1` or `.js` file on Windows | 2, 3 | `cli: values that are not an absolute path with no arguments say what to do`, `probe: a .ps1 helper is refused and a .cmd wrapper suggested`, `probe: a .js helper is refused and a .cmd wrapper suggested` |
+| On Windows, a `.cmd` or `.bat` path containing `%` is refused before `cmd.exe` can expand it | 2 | `cli: a Windows .cmd path with percent signs is refused before cmd.exe expands it`, `e2e: a .cmd helper path that cmd.exe could expand is refused before the helper runs` |
+| `.cmd`/`.bat` through `cmd.exe` on Windows only; a directory longer than 258 characters refused there; `& ^ ; ( ) ' , =`, spaces and non-ASCII in the directory reach the helper unchanged and inject nothing | 2 | `cli: a Windows .cmd or .bat helper runs through cmd.exe with a quoted path`, `cli: a long path is fine where Windows is not involved`, `probe: a helper in a directory longer than 258 characters is refused with a reason`, `probe: is refused with a reason`, `probe: runs as itself, in its own directory`, [`poc/helper-fuzz/names.js`](poc/helper-fuzz/names.js) (helpers named with `& ^ ( ) , ; = '` and spaces, in directories named so, run as themselves and nothing else; on Linux and macOS names with `$ ` ; & | ' " * ? [`, a newline or a leading dash are only names) |
+| On Windows a helper path through a directory with a space, in another letter case, with forward slashes or through an 8.3 short name runs the file it names; one with a trailing space or dot or a slash after the file name is refused; none runs another file beside it, on NTFS and on an SMB share | 2 | `probe: a .cmd helper in a directory with a space in its name is refused or runs that file`, `probe: a helper path with a trailing space, where a file with that name exists beside the decoy, is refused or runs the file it names`, `probe: a helper path with a trailing dot, where a file with that name exists beside the decoy, is refused or runs the file it names`, `probe: a helper path with a slash after the file name is refused or runs nothing`, `probe: a helper path in another letter case is refused or runs that file`, `probe: a helper path through an 8.3 short directory name is refused or runs that file` |
+| A `.cmd` or `.bat` helper on an SMB share (`\\host\share`) starts in the Windows directory, not its own: cmd.exe takes no UNC working directory. It is still not the repository | 2 | the SMB run of the platform probes (`info a .cmd helper in … started in`) |
+| Starts in its own directory with stdin closed | 2 | `cli: the helper has no input, its own directory and its own environment`, `probe: runs as itself, in its own directory` |
+
+</details>
+
+<details>
+<summary>Environment, recursion, cache, time and size limits</summary>
+
+| Claim | Submission | Evidence |
+|---|---|---|
+| No `npm_config_*` variables; `NODE_OPTIONS` as the user's environment had it when npm started, or absent; a `NODE_OPTIONS` an npm started by npm inherited from its parent's config is npm's too, recognised by being equal to `npm_config_node_options`. `EDITOR`, `NODE_ENV` and `COLOR` are not removed: none carries code or a credential into a helper | 2 | `cli: the environment`, `e2e: project-node-options`, `e2e: the repository code never ran in the helper`, `e2e: nested-node-options`, `e2e: the child npm sends the helper token`, `e2e: nested-node-env-and-color`, `e2e: and got the NODE_ENV and the COLOR its environment holds, which npm does not remove`, `e2e: control: the user\'s own NODE_OPTIONS reaches the helper` (the same repository code fires where the value is the user's, so the file it leaves, and its path, are seen to work) |
+| `PATH` without what npm put in front of it for a script (run-script's block of `node_modules/.bin` directories and its `node-gyp-bin`, a nested run's repeat, the `node_modules/.bin` of the working directory and its parents); a `node_modules/.bin` the user put on `PATH` elsewhere stays; exit 127 or 9009 names the reason | 2, 3 | `cli: PATH loses what npm added for a script`, `cli: a signal, a missing tool and a spawn error each say what happened` (unit tests of the environment built, not a run of a script calling a shadowed tool) |
+| A helper that runs npm gets an npm that fails with `ETOKENHELPER` where it would have run a helper (the guard is `NPM_INTERNAL_TOKEN_HELPER_RUNNING`, a name nobody sets by accident); an npm that needs no helper is unaffected | 2 | `cli: nothing runs for a registry without a helper`, `cli: a helper\'s own npm fails instead of running a helper`, `e2e: recursion-guard`, `e2e: and failed with ETOKENHELPER, saying a token helper` |
+| Lazily, once per registry per process, failures cached; a refusal of the value is cached with them, so the file system is looked at once | 2 | `cli: one run per registry, and a failure counts`, `cli: a refusal is looked up once per registry` |
+| The limit of 1 MiB counts each of stdout and stderr, and a run is cached by the registry key and the helper path | 2 | `cli: the size limit is for each stream, not for the two together`, `cli: the helper path is part of what is cached: two helpers run, each once` |
+| 60 s deadline; SIGTERM then SIGKILL 2 s later; whole tree on Windows (the last by `taskkill /pid N /T /F`: the unit test injects `taskkill`, so it pins the command line and the fallback to ending the process, not that a real process tree dies); a helper that already exited is not signalled | 2 | `cli: the time limit: SIGTERM, then SIGKILL, and the request fails at once`, `cli: on Windows the whole process tree is ended`, `cli: a helper that already exited is not signalled` |
+| More than 1 MiB on either stream ends the helper at once, and what it writes later is ignored | 2 | `cli: an overflow of either stream ends the helper at once`, `cli: a late result after the helper was stopped is ignored` |
+| Read 250 ms more after exit while a background process holds stdout, and not wait for the process | 2 | `cli: a helper that left a process holding its pipes does not keep npm waiting` |
+
+</details>
+
+<details>
+<summary>Output, redaction, failures and diagnostics</summary>
+
+| Claim | Submission | Evidence |
+|---|---|---|
+| A helper's output becomes the same Authorization value in the runner and in the Python model, or is refused by both, and a refusal quotes none of it; a `tokenHelper` value is accepted or refused (not absolute, arguments, not found) the same way by both, on a tree of real files | 2 | [`tests/fuzz_helper.py`](tests/fuzz_helper.py), run in the `prototype` workflow on each OS and Node version |
+| A value that is not an existing file is never printed, in the refusals, the failures, `login`, `logout` and the config warnings: the message names the key and says the value is not shown (a pasted base64 token with `/` included) | 2 | `cli: a value that is not an existing file is never shown`, `cli: tokenHelper that is not a file is not shown`, `cli: tokenHelper logout does not show a value that is not a file`, `config: pnpm-only tokenHelper forms get a pointer to the registry form and are not fatal`, `e2e: pasted-token-is-not-shown`, `e2e: pasted-token-login` |
+| Raw token → `Bearer`; output starting with a scheme used as is; trimmed, BOM removed (pnpm's install path trims the end only; npm trims the start too, for the BOM); the mapping follows pnpm's rule as read in [its source](https://github.com/pnpm/pnpm/blob/fe4a0c232384289de82be3d502896ca7e070050c/pnpm11/network/auth-header/src/getAuthHeadersFromConfig.ts#L103-L112) | 2 | `cli: a raw token is sent as a Bearer token, a scheme as it is` |
+| Output that is not a valid header value refused without quoting it | 2 | `cli: output that is not a header value is refused without quoting it` |
+| A missing `#!` interpreter is named; status 127 or 9009 says a tool was not found | 3 | `cli: a missing #! interpreter is named`, `probe: a missing #! interpreter is named` |
+| stderr shown as warnings when the helper fails and at `verbose` when it works; the helper's exact token, and what follows its scheme, replaced by `***` | 2 | `cli: stderr: the exact token is hidden, warn on failure, verbose on success`, `e2e: the helper token echoed on stderr is hidden`, [`tests/fuzz_helper.py`](tests/fuzz_helper.py) (the runner's logged lines against the helper's token, whole and without its scheme, in random shapes of output and stderr; measured once, recorded 2026-10-18 for the pre-split masking, not re-run by CI, which runs the fuzzer for 20 s with a seed of its own) |
+| A failure is `ETOKENHELPER`, its message names the helper's status and it carries the `signal`, never the output; npm exits as for any of its errors, not with the helper's status; no other credential is tried | 2 | `cli: a failure names the helper, carries signal and never the output`, `cli: a failing helper does not set npm`, `e2e: view fails with ETOKENHELPER`, `e2e: npm exits with its own status`, `e2e: no request is sent, with the stored token or without` |
+
+</details>
+
 ### Precedence and commands
+
+At `/team/` the helper wins over a stored token. A credential supplied for this run at that key disables the helper and leaves ordinary credential selection in place. A stored token at a longer matching key ends the search earlier. With the helper active, `npm whoami` can use it, `npm login` refuses to save a token it would shadow and `npm logout` explains how the credential is managed.
+
+<details>
+<summary>Stored tokens, explicit credentials, OIDC and the weekly update check</summary>
 
 | Claim | Submission | Evidence |
 |---|---|---|
@@ -252,22 +346,41 @@ Kinds: `fetch` is a test title in npm-registry-fetch `test/auth.js`; `config` a 
 | A credential for the same key on the command line or in the environment (`_authToken`, `_auth`, `username` with `_password`) disables the helper for that key, with one warning per registry naming the key. A pair counts when both halves are present. A credential in a file alone leaves the helper enabled. When the helper is skipped, `npm-registry-fetch` keeps its ordinary credential selection | 2 | `cli: a credential from the command line or the environment is used instead of the helper, with one warning per registry`, `config: getCredentialsByURI leaves out the tokenHelper for a credential given for this run`, `config: a credential on the command line or in the environment is reported, one in a file is not`, `e2e: token-on-the-command-line`, `e2e: token-in-the-environment`, `e2e: no-token-for-the-run`, `py: test_token_helper.CredentialPrecedenceTests.test_a_credential_from_the_command_line_or_the_environment_beats_the_helper`, `py: test_token_helper.CredentialPrecedenceTests.test_the_helper_beats_a_credential_in_a_file`, `py: test_helper_differential.HarnessTests.test_a_runner_that_runs_the_helper_beside_a_credential_for_the_run_is_found` |
 | OIDC trusted publishing wins over a helper by the same rule (its token is set in the command-line layer, and the separate mask is gone), and the exchange request does not use the helper | 2 | `cli: an OIDC token is used instead of a configured tokenHelper, and the helper is back without it`, `e2e: oidc-beats-helper`, `e2e: the PUT carries the OIDC token`, `e2e: no request carries the helper token` |
 | The weekly check for a newer npm, which `npm run` and any other command may start, asks no helper: its request for the public `npm` package passes `getAuthorization: undefined`, as the OIDC exchange does, so the helper is neither run nor given a Bearer to send to a package that needs none (a token for the run or in a file still goes, as before) | 2 | `cli: the check does not ask a token helper`, `e2e: the weekly check for a newer npm sends no credential from a helper` |
-| `publish` and `whoami` count a helper as a login | 2 | `cli: a tokenHelper in user config satisfies the login check`, `cli: a tokenHelper counts as being logged in`, `e2e: publish-with-helper-only` |
-| `logout` explains, names a stored token, revokes nothing | 2 | `cli: tokenHelper logout explains instead of claiming no login`, `cli: tokenHelper logout names a token stored beside the helper`, `e2e: logout-with-helper` |
-| `login` refuses, also for a scoped registry | 2 | `cli: tokenHelper refuses instead of saving a token it would shadow`, `cli: tokenHelper on a scoped registry refuses a scoped login`, `e2e: login-with-helper` |
-| A 401 while a helper is configured says the helper's token was refused and to refresh the tool behind it, not `npm login`, matching fetch precedence and same-host tarball fallback | 3 | `cli: 401 with a token helper for the registry`, `cli: 401 token helper hint matches registry-fetch precedence and tarball fallback` |
-| `profile enable-2fa` refuses with `ETOKENHELPER` before the helper starts; a helper for the registry is refused at the initial preflight | 3 | `cli: credentials from a tokenHelper`, `cli: ancestor tokenHelper refuses 2fa before a request and names its source` |
-| Account requests refuse endpoint-specific helpers before the runner and leave credentials unchanged; identity checks the actual whoami path. Unrelated helpers and explicit credentials retain their behavior | 2, 3 | `cli: account guard checks reached helper keys before the runner`, `cli: the endpoint-specific request reaches the wrapper`, `cli: no credential file edit`, `cli: a helper for the actual whoami endpoint overrides stored basic identity`, `config: request helper lookup keeps the actual endpoint trailing slash`, `e2e: account requests refuse the endpoint helper before it runs`, `e2e: no account request or credential-file edit takes place`, `e2e: the endpoint helper supplies the whoami credential` |
 
-### The rest of npm
+</details>
+
+<details>
+<summary>Identity, publishing, account endpoints, profile and 401 responses</summary>
 
 | Claim | Submission | Evidence |
 |---|---|---|
-| The prototype breaks nothing else: every npm/cli suite (the root and 16 workspaces, smoke tests included) passes with it wherever it passes without it, with npm running on the prototype's npm-registry-fetch | 1, 2, 3 | [`poc/full-suites/compare.js`](poc/full-suites/compare.js), the `full-suites` job on Ubuntu and Windows; a file that fails once is rerun three times in both trees before it counts |
+| Command identity and helper guards match ancestor helper keys with library precedence, ignore unsupported slashless keys, and report the actual helper key/source; stored-only lookup behavior is preserved | 2, 3 | `config: getCredentialsByURI finds the effective helper under ancestor keys` |
+| `publish` and `whoami` count a helper as a login | 2 | `cli: a tokenHelper in user config satisfies the login check`, `cli: a tokenHelper counts as being logged in`, `e2e: publish-with-helper-only` |
+| `logout` explains, names a stored token, revokes nothing | 2 | `cli: tokenHelper logout explains instead of claiming no login`, `cli: tokenHelper logout names a token stored beside the helper`, `e2e: logout-with-helper` |
+| `login` refuses, also for a scoped registry | 2 | `cli: tokenHelper refuses instead of saving a token it would shadow`, `cli: tokenHelper on a scoped registry refuses a scoped login`, `e2e: login-with-helper` |
+| For a 401 with a matching helper, the hint names the key and recommends refreshing the tool if npm used the helper. It stops at a longer stored credential. The same-host tarball fallback uses the main registry and can miss a scoped registry ([pass 12](docs/audits/phase-1a.md#pass-12)) | 3 | `cli: 401 with a token helper for the registry`, `cli: 401 token helper hint matches registry-fetch precedence and tarball fallback` |
+| `profile enable-2fa` refuses with `ETOKENHELPER` before the helper starts; a helper for the registry is refused at the initial preflight | 3 | `cli: credentials from a tokenHelper`, `cli: ancestor tokenHelper refuses 2fa before a request and names its source` |
+| Account requests refuse endpoint-specific helpers before the runner and leave credentials unchanged; identity checks the actual whoami path. Unrelated helpers and explicit credentials retain their behavior | 2, 3 | `cli: account guard checks reached helper keys before the runner`, `cli: the endpoint-specific request reaches the wrapper`, `cli: no credential file edit`, `cli: a helper for the actual whoami endpoint overrides stored basic identity`, `config: request helper lookup keeps the actual endpoint trailing slash`, `e2e: account requests refuse the endpoint helper before it runs`, `e2e: no account request or credential-file edit takes place`, `e2e: the endpoint helper supplies the whoami credential` |
+
+</details>
+
+### The rest of npm
+
+<details>
+<summary>Regression checks across the root and 16 workspaces</summary>
+
+| Claim | Submission | Evidence |
+|---|---|---|
+| The `full-suites` comparison covers the npm/cli root and 16 workspaces, including smoke tests, with the prototype npm-registry-fetch. [Pass 13](docs/audits/phase-1a.md#pass-13) recorded no regressions against the base under the [rerun criteria](docs/checks/phase-1a.md#reproducing-the-checks). Intermittent failures can pass the gate | 1, 2, 3 | [`poc/full-suites/compare.js`](poc/full-suites/compare.js), the `full-suites` job on Ubuntu and Windows; a file that fails once is rerun three times in both trees before it counts |
+
+</details>
 
 ### Phase 1a rules in the Python model
 
-The Python model holds the helper rules of [Phase 1a](phase-1a-token-helper.md), which [`tests/fuzz_helper.py`](tests/fuzz_helper.py) sets beside the prototype. It pins the rule, and the prototype's own tests are the rows above.
+[The fuzzer](tests/fuzz_helper.py) compares output, path acceptance and request decisions with the runner, and checks stderr for the exact token. On Windows the path comparison excludes whitespace. Config is a stub. The model takes directory markers as data, so npm's [config tests](#where-tokenhelper-may-come-from) cover the filesystem walk.
+
+<details>
+<summary>Model tests for headers, paths, routes, precedence and location</summary>
 
 | Rule | Submission | Evidence |
 |---|---|---|
@@ -277,90 +390,17 @@ The Python model holds the helper rules of [Phase 1a](phase-1a-token-helper.md),
 | A credential for the run beats the helper, and the helper beats one stored in a file | 2 | `py: test_token_helper.CredentialPrecedenceTests.test_a_credential_from_the_command_line_or_the_environment_beats_the_helper`, `py: test_token_helper.CredentialPrecedenceTests.test_the_helper_beats_a_credential_in_a_file` |
 | A user or global file whose path the command line or the environment chose is refused when a directory from its real path up holds a `package.json` or a `.git`; the walk stops at home unlooked-at and goes to the root for a file outside it; `node_modules` is no mark | 2 | `py: test_token_helper.ContainingProjectTests.test_a_package_json_in_the_directory_of_the_file`, `py: test_token_helper.ContainingProjectTests.test_a_directory_above_the_file_counts`, `py: test_token_helper.ContainingProjectTests.test_home_is_never_looked_at`, `py: test_token_helper.ContainingProjectTests.test_a_file_outside_home_is_walked_to_the_root`, `py: test_token_helper.ContainingProjectTests.test_node_modules_is_no_mark` |
 
-The model of the location rule takes the directories and the marks as data, so it holds the rule and not npm's filesystem walk: npm's own tests for that are cited in the rows above. Of the three rules, only the route is compared with the runner.
+</details>
 
 ## Limits
 
-Each row is one of two things, and the kind is in the first column. A **limit** is outside what the Phase 1a checks claim, for the reason given, and says what would make the claim wider. **Deferred** work is something that can be done and is not, with the number of the task in the project's tracker that follows it. A third kind, a defect, is not listed: it is fixed, and the closed ones are named under the table.
+Phase 1a checks a helper request **before** sending it. A same-host redirect can still downgrade to HTTP, and a registry that varies on `Authorization` can leave the credential in the cache index. A program running as the user can invoke the helper directly. Stderr masking covers the exact token and the part after its scheme. Encoded copies can remain visible.
 
-How a credential travels after it is sent (redirects, the HTTP cache index, error responses) is [Phase 1b](phase-1b-credential-hardening.md)'s. For 1a the claim about a helper's credential is the refusals in [Which requests get the credential](#which-requests-get-the-credential), and that after them it does what a stored token's does.
-
-| Kind | Not claimed | Why | Wider if |
-|---|---|---|---|
-| limit | That a helper's credential is hidden from stderr in every encoding: its exact token, and what follows its scheme, is replaced; base64, JSON-escaped, a credential split over lines or cut short are not | The helper is the user's own program and already holds the credential: a helper that encodes it on purpose cannot be stopped by what npm does to its stderr, and guessing at forms gives false positives (an error that says "Token expired" must stay readable) | A helper family is found that writes its credential in another form by default |
-| limit | That a helper's credential is better treated than a stored token's after it is sent: a redirect to another port of the registry's host, the HTTP cache index (a registry that answers `Vary: Authorization` has the token written into the cache index file, shown by pass 4), an error response that echoes the request, `noproxy`, `local-address` | These are in the library and in make-fetch-happen, and the same for every credential; 1a refuses for a helper only what npm/cli can decide before the program starts (plain `http:`, a route a project chose) | [Phase 1b](phase-1b-credential-hardening.md) is adopted: it changes them for every credential, and for a stored token's route as well |
-| limit | That a global helper selected through a custom environment reference works inside a repository or version-managed directory without an accepted inherited marker | The reference can be populated by a repository in a child npm. The helper location rule applies; use a fixed selector path, a HOME/USERPROFILE form, or a config file outside a repository. Ordinary config loading and stored-token behavior are unchanged | The source of the environment value can be proven without granting repository authority |
-| limit | That a non-npm tool that starts npm, and exports a project's `.npmrc` keys (`proxy`, `ca`, `userconfig`) to it as `npm_config_*` itself, is covered by the markers (R15'): the markers are set by an npm parent | npm cannot see what another runner exported: the child's environment looks like the user's own, and nothing in it says otherwise. No such runner is known to export project `.npmrc` keys; yarn 1 and pnpm were not available to check | A runner is shown to export project `.npmrc` keys to npm |
-| limit | That a project's `userconfig=` pointing at a file with no helper still lets the helper in `~/.npmrc` work (U14): the project's choice replaces `~/.npmrc` as the user file, so its helper is never read and the request goes without a credential. npm prints nothing about it today (checked on the prototype: `view` against a refused port, no warning, no helper run) | A warning needs a read of the default user file that the load never makes, to see a helper there that the project hid; the same warning for every project `userconfig=` or `globalconfig=` is [Phase 1b](phase-1b-credential-hardening.md)'s, which warns about them and still applies them. The cost to a user is a 401 or a missing credential on a repository that redirects the user file, which is the repository's own choice | [Phase 1b](phase-1b-credential-hardening.md) is adopted, or a way is found to see a hidden helper without a second read |
-| limit | That a file chosen inside a home that is the checkout is refused: `HOME` set to the checkout (a PaaS with `HOME=/app`) makes the default user file the repository's own `.npmrc` | Every tool trusts `HOME`, and git runs programs named in `~/.gitconfig` (`core.fsmonitor`, `core.sshCommand`), so a line npm drew there would protect nothing | None that npm can take |
-| limit | That a `--cafile` on the command line, or `NPM_CONFIG_CAFILE` in the environment, that points at a file inside the checkout (which a pull request can edit) is refused: it is used, as the user's own setting | Closing it with the location rule would break the common committed corporate CA in CI (`--cafile=$CI_PROJECT_DIR/certs/corp.pem`), and that is the documented way round the refusal of a project's `cafile`. `NODE_EXTRA_CA_CERTS` is not npm config and could not be covered anyway | A CI is shown to point npm's CA at a file a pull request can change while a helper is configured |
-| limit | That two paths to one directory are recognised as one: a Linux bind mount, a Windows administrative share (`\\localhost\C$`) of a local drive, a case-insensitive mount on Linux. A mount of a subdirectory hides the marks above its mount point; a home under another spelling is not home, so the walk goes on past it (a false refusal) | A real path does not merge them, and the identity comparison that would stays retired: it cost filesystem probes on every OS | A CI is shown to give npm such an alias of its checkout: then compare device and inode, as the hardened branch did |
-| limit | That a file chosen inside a git-managed dotfiles directory below home is honoured: `~/.config` with a `.git` is refused, which is a refusal that should not have happened | A `.git` is the mark of a repository, and a repository can write any file in it, so nothing inside the directory tells a dotfiles repository from a project; the message gives the remedy (the default path, or move the line into the default user file) | A way is found to tell the two apart that a repository cannot forge; none is known |
-| limit | That `--proxy=false` or `--strict-ssl=true` on the command line, the remedy for a project's route key, also reaches a child npm: an empty value or one equal to the default is not exported, so the child reads the project's key again and refuses the helper (it fails closed). A non-empty `--cafile` does cross | `setEnvs` exports only values that differ from the default, and the environment loader skips an empty one, so a child cannot tell "switched off" from "not set" | npm exports empty and default values for these keys, which changes every child's environment |
-| limit | That `npm config ls`, `ls -l`, `--json` and `config get` hide a `tokenHelper` value: it prints in full, as a program path does; a token pasted there instead of a program shows, unless it has a format that npm's own redaction knows | The setting names a program the user reads back, the load-time warnings never print it, and a pasted token is the user's own mistake that the warning for a bare name already names | `tokenHelper` is added to the keys `config` masks, at the cost of `config get` for the one value people read back |
-| limit | That a project's `proxy=false`, an empty `ca=` or `strict-ssl=false` leaves the helper alone for an `http:` loopback registry: each counts as a route the project chose, though `false` switches a proxy off | Only a registry on this machine over `http:` meets it, since for `https:` the proxy keys are exempt; telling an enabling value from a disabling one for each key is code with one user, and a refusal is the safe side | A report of a repository that needs it |
-| limit | That a write made with `--offline` carries a helper's credential: the library skips `getAuthorization` for `--offline`, and `publish`, `deprecate` and `unpublish` are still sent, with no `Authorization` where a stored token would be sent; the registry answers 401 | `--offline` is a read mode and a write under it is not a case anyone asked for; a helper that prompts must not start on a request the user called offline | The library asks for the credential of a request that goes to the network even with `offline` set |
-| limit | That a credential on the command line (`--//host/:_authToken=...`), which beats the helper in the command that got it, also beats it in a child npm: such a key is never exported, so the child runs the helper | npm loses the key in the child as it does today, and the helper's credential is the user's own for the same registry | npm exports the credential keys it does not export for any stored token |
-| limit | That the diagnostic for exit status 9009 shows: a `.cmd` that calls a missing tool exits with 1 on the Windows checked, so only 127 is seen to work | The diagnostics have no attacker behind them and the maintainers may drop them; the message still carries the status and the helper's stderr | A run on a Windows whose shell returns 9009 |
-| limit | That an `https:` registry which redirects to `http://` on the same host does not send the credential in cleartext: the refusal of plain `http:` looks at the request's URL and not at redirect hops, and minipass-fetch compares only the hostname | The same holds for a stored token and the library decides it for every credential | [Phase 1b](phase-1b-credential-hardening.md), which checks each hop |
-| limit | That a proxy the user chose (`HTTP_PROXY`, `proxy=` in the user file) is not sent the credential for an `http:` loopback registry: npm does not bypass a proxy for `localhost` unless `NO_PROXY` says so, so the request, the token with it, goes to the proxy host in plain text | The user chose the proxy and a stored token goes the same way; what 1a adds is the refusal of a project's proxy | A decision to bypass proxies for loopback addresses, which is every request's |
-| limit | That a registry on `0.0.0.0`, `*.localhost` or `localhost.` over `http:` works with a helper: the exemption names `localhost`, `127.0.0.0/8` and `[::1]`, so `http://0.0.0.0:4873` is refused with a message | Another name for this machine is a name a resolver may send elsewhere; the message says what to write instead | A report of a setup that needs it |
-| limit | That a helper in a directory others can write is not run | The helper is the user's program at a path the user chose; checking ownership and modes differs on each platform | A platform check is specified |
-| limit | That the helper's credential stays out of the checkout when the project chooses the cache: with `cache=./cache` in the project `.npmrc` and a registry that answers `Vary: Authorization`, make-fetch-happen writes the request headers, the token among them, into the cache index inside the checkout, where the repository and a CI cache or artifact can read it. A stored token is written the same way | Refusing a helper for a project `cache` would break the common `cache=.npm` of CI configurations (the cost of §3.1 of the charter), and the index is the library's: 1b takes `Authorization` out of it | [Phase 1b](phase-1b-credential-hardening.md), which keeps the credential out of the cache index for every credential |
-| limit | That a key with a path matches only that path: the walk is textual over the request's path, so a `registry=` of `.../team-a/..%2fteam-b/` under a key for `/team-a/` carries the credential to the same host, which may decode `%2f` and read it as `team-b`. A `%2e%2e` is normalised and gets nothing | The credential goes to the host the user configured, as a stored token for that key does; the operator of the host is the same | A decision to decode the path before the walk, which the library would make for every credential |
-| limit | That the helper's environment holds nothing a project chose: `EDITOR` from `editor=`, `NODE_ENV` from `production=`, `COLOR` and `INIT_CWD` reach it; `NODE_OPTIONS` and `npm_config_*` do not | None carries code or a credential into a program unless the helper itself starts `$EDITOR`, which none of `gh`, `aws`, `gcloud`, `az`, `pass`, `security` and `op` does; taking them out was a mechanism no cell of the matrix needed (`helper-env-editor-node-env-color`, retired) | A helper that starts `$EDITOR` is named |
-| limit | That a child npm started with another node than its parent, under a git prefix, keeps the parent's helper in the global file: its default prefix comes from its own `execPath`, which differs from the exported one | The child cannot tell the parent's default from a choice by anything but a path it computes; the remedy is the user file, `~/.npmrc` | The parent says which default it used, which a CI job that sets variables could forge |
-| limit | That a helper path with an unescaped `#` or `;` is read whole: an `.npmrc` cuts the value there, and the message that follows, `could not be run`, does not show the value, since it may be a token pasted into the setting | The value is never printed, so npm cannot show what it read; the proposal says to write `\#` | A message that tells a comment character from the cut value, without printing it |
-| limit | That a repository cannot make npm run the user's helper (its `registry=` or a lockfile `resolved` URL naming a host the user configured a helper for) | The credential is the user's for that host, as a stored `_authToken` for it is; the helper's credential then goes over `https:` or to this machine only | Not 1b, which limits where a credential goes and not whether a helper starts; [Phase 2](phase-2-credential-provider.md)'s provider can gate write credentials |
-| limit | That only the npm-registry-fetch npm itself resolves is checked for the option | A library bundled under a dependency with its own copy is not asked | The check follows each copy |
-| deferred | A real run of a helper other than a `.cmd` on Windows and a `sh` script elsewhere, and a real run that ends a whole process tree | The runner's tests replace the process, and the end-to-end run uses one kind of helper per OS | A run per kind of helper (task 542) |
-
-Closed by the third round, so no longer limits: a chosen file in a repository with a `.git` and no `package.json`, in a nested package, or reached by `location=global` or a global `--prefix` into the repository from anywhere; a current directory in no project; a `--prefix` at a file in a sibling checkout; the user's own `~/.npmrc.work` or XDG file refused because home or the current directory was a project root; a script that drops the marker and leaves the project, for a file in the repository; a helper's credential sent over plain `http:` or through a project's proxy or CA; a credential for the run that lost to the helper; the separate OIDC mask.
-
-Closed by the fourth round, so no longer limits: a `publishConfig` route key refused when an OIDC token would have replaced the helper (the check is per request now, and with OIDC in use the helper is never asked); a nested npm's helper losing the user's own `NODE_ENV` or `COLOR` (neither is removed, and the deferred task for it, 541, is dropped); a child npm kept in line by two markers in the environment (a child reads the project `.npmrc` itself, and compares values); pass 2 and pass 3 showed that this held for `npm run` and not for a nested npm in another project, and both markers are live again.
-
-Closed by pass 1, so no longer limits: a project `prefix=` or `globalconfig=` that made the user file untrusted as well as the global one, so that a helper in `~/.npmrc` was refused and the user's own `cafile` there was counted as the project's (each key now distrusts the one file whose path it chooses); `profile enable-2fa` starting the helper before it refused (the guard now comes before the first request).
-
-Closed by pass 3, so no longer limits: a script of the repository that starts npm outside the project getting the helper of a file the project chose outside the repository (the marker of the untrusted files closes it); the update check running the helper once a week on any command.
-
-Closed by pass 4, so no longer limits: a child npm refusing the helper in the global file when the default global prefix lies inside a directory with a `.git` or a `package.json` (nvm, Homebrew on Apple silicon), because the prefix its parent exported was taken for a choice.
-
-Closed by pass 8, so no longer limits: a global file named by a user file that had been refused (a project's `userconfig=`, or a file in the checkout, whose `globalconfig=` or `prefix=` the rule never looked at), the one way found in which a repository alone got its program run through the setting; the default global prefix moved by `DESTDIR` on Unix; `npm config set`, `delete` and `edit` with `--location=project` writing a file named `(same as "user" config, ignored)` where the project `.npmrc` links to `~/.npmrc` (a regression of pass 6, shown by comparing with an unchanged npm).
-
-Closed by pass 7, so no longer limits: a chosen file that is there and cannot be resolved (a pipe) trusted for a helper; a `globalconfig=` or `prefix=` of the user's own `~/.npmrc` refused in every child, because the parent exports it; `unpublish` keeping one workspace's `publishConfig` route for the next; five tests that pinned nothing (one byte counter for both streams, a cache key without the helper path, an array as a helper).
-
-Closed by pass 6, so no longer limits: the user's own `~/.npmrc` read a second time as the project's file when `HOME` is a link or the drive letter has another case, so that its `cafile` or `strict-ssl=false` was the project's route and refused the helper; a default prefix that the builtin npmrc sets (Homebrew); a default path typed on the command line; a refusal whose remedy did not work while `NPM_CONFIG_USERCONFIG` stayed set; `tokenHelper=~/bin/helper` told to look for a bare name on `PATH`.
-
-Closed by pass 5, so no longer limits: the same refusal through `globalconfig` and `userconfig`, which the parent also exports at their defaults, so that a link at `~/.npmrc` into a dotfiles repository, the remedy the refusal names, worked for the parent and not for any child; the 401 hint blaming the helper when another credential had been sent; `npm get` and `npm set` refused when the library cannot ask for a helper; documents describing `npm config set` refusals, `helperExitCode` and a profile message that the code does not have.
+The [verification guide](docs/checks/phase-1a.md#limits) explains each boundary and what would justify changing it. See [config files](docs/checks/phase-1a.md#config-files-and-paths), [child processes](docs/checks/phase-1a.md#child-processes-and-inheritance), [execution](docs/checks/phase-1a.md#helper-execution), [request routing](docs/checks/phase-1a.md#request-routing), [redirects and storage](docs/checks/phase-1a.md#redirects-and-storage) or [diagnostics](docs/checks/phase-1a.md#diagnostics).
 
 ### Retired mechanisms
 
-Eight mechanisms of the prototype were replaced or dropped and are retired, four by the fourth round, four by [pass 1](docs/audits/phase-1a.md#pass-1) and one by [pass 2](docs/audits/phase-1a.md#pass-2). A ninth, the marker of the untrusted files, was retired in pass 1 and has been live again since [pass 3](docs/audits/phase-1a.md#pass-3).
-
-None is deleted: [`poc/retired`](poc/retired) holds a patch for each that applies on top of the prototype and restores the mechanism with its tests, and the [`retired` workflow](.github/workflows/retired.yml) applies each one weekly and on every change, runs the tests it restores and fails if one does not apply or pass. The [README there](poc/retired/README.md) says what each protected, why it went and what would bring it back; the decision in the project's knowledge base is 121 for the first four and 122 (with observation 777) for pass 1; passes 2 and 3 work from the same matrix (observation 777).
-
-- `child-env-equals-project`: counting a route value in a child's environment as the project's when the current project's `.npmrc` holds the same value (pass 2, R28: a nested npm in another project escaped it; the marker of the fourth round, which had been replaced by it, is live again).
-- `helper-env-editor-node-env-color`: taking `EDITOR`, `NODE_ENV` and `COLOR` out of the helper's environment.
-- `route-proxy-over-https`: refusing a project's `proxy` and `https-proxy` for an `https:` request.
-- `publish-config-precheck`: refusing a `publishConfig` route key before the request, in `publish` and `unpublish`.
-- `cmd-path-characters`: the broad refusal for `"`, `%` or `!` in `.cmd`/`.bat` paths was retired in pass 1; pass 10 restored a targeted refusal for `%` because `cmd.exe` expands it from the helper environment.
-- `stderr-control-characters`: removing control characters from the helper's stderr lines; the masking of the exact token stays (pass 1: only the helper writes them).
-- `config-set-refusals`: `npm config set` refusing `tokenHelper` in project config and the unscoped form (pass 1: the warnings at load time already say both).
-- `helper-exit-code-field`: the `helperExitCode` property of `ETOKENHELPER`; the message names the status and `signal` stays (pass 1: nothing reads the field).
-
-Each patch is applied alone, as `run.js` does. The patches were regenerated against the prototype where the fixes moved their context: after pass 1, `publish-config-precheck` (the tests of the `publishConfig` route no longer depend on which npm-registry-fetch is installed); after pass 2, `publish-config-precheck` and `route-proxy-over-https` (the documentation line they change moved), and `child-env-equals-project` is new; after pass 3, `child-env-equals-project` and `publish-config-precheck` (the documentation paragraph about a child npm grew), and `child-untrusted-marker` left the folder, since it is part of the prototype.
-
-After pass 7, `publish-config-precheck` was regenerated again: the new test of `unpublish` (the route of one manifest does not stay for the next) asserts a refusal at the request, and the restored check refuses before it, so the patch changes that test. [`poc/claims/check.js`](poc/claims/check.js) fails when a patch in the folder has no row in the README and no entry in `retired.json`, or the other way round.
-
-After pass 8, `child-env-equals-project` was regenerated: the lines it changes in `tokenHelperProjectTransport` moved when the route rule learned that a project file may be the user's own.
-
-## How it is checked
-
-<a name="coverage"></a>
-<a name="the-checks"></a>
-<a name="reproducing-the-checks"></a>
-
-Build and test the patched upstream trees with the [verification guide](docs/checks/phase-1a.md#reproducing-the-checks). The guide records the CI matrix, local coverage and checks retired at the phase split.
+The [eight retired mechanisms](poc/retired/README.md#the-eight) each have a restoration patch and tests. See [why patches changed](docs/audits/phase-1a.md#retired-mechanisms) and [how to restore one](poc/retired/README.md#restoring-one).
 
 ## Audit history
 
@@ -385,9 +425,14 @@ Build and test the patched upstream trees with the [verification guide](docs/che
 
 [Phase 1a review history](docs/audits/phase-1a.md#audit-history) records the rounds, their inputs and limits. [Pass 14](docs/audits/phase-1a.md#pass-14) reported two LOW documentation findings and no HIGH or MED in its sample. Phase 1a remains open.
 
-The review record also cites these regression checks:
+The earlier prototype applied transport checks to every credential and identified files by device and inode. The `token-helper-hardened` branches of npm-registry-fetch and npm/cli and `phase-1-hardened` in this repository preserve that work for [Phase 1b](phase-1b-credential-hardening.md) and its [implementation plan](phase-1b-implementation.md).
+
+<details>
+<summary>Regression checks cited in the review record</summary>
 
 - `config: a nested npm in another project trusts what its parent distrusted only with no marker`
 - `cli: the check does not ask a token helper`
 - `config: the default global prefix a parent npm passed on is not a choice`
 - `e2e: rel-globalconfig-in-repo` and `e2e: rel-prefix-in-repo`
+
+</details>
