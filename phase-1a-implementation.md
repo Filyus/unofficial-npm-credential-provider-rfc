@@ -245,6 +245,8 @@ The earlier prototype applied transport checks to every credential and identifie
 
 ### Regression checks cited in the review record
 
+These are names of tests and checks cited as evidence. Read the prefix to find the test suite, then search for the text after it. For example, `cli` points to an npm unit test and `e2e` to a scenario or check against a local test registry. [Find the test locations and run an example](docs/checks/phase-1a.md#finding-and-running-a-cited-test).
+
 - `config: a nested npm in another project trusts what its parent distrusted only with no marker`
 - `cli: the check does not ask a token helper`
 - `config: the default global prefix a parent npm passed on is not a choice`
@@ -254,7 +256,7 @@ The earlier prototype applied transport checks to every credential and identifie
 
 [The claims check](poc/claims/check.js) looks up each `kind: text` reference in the corresponding source. It can catch a renamed or missing test. A text match alone cannot tell you whether a test passes or asserts the stated rule.
 
-`fetch` names a test in npm-registry-fetch's `test/auth.js`. `config` and `cli` refer to `workspaces/config/test/` and `test/lib/` in npm/cli. `e2e` refers to a [local registry scenario](poc/npm-e2e/run.js) and `probe` to a [platform check](poc/platform-probes/run.js), excluding `info` lines. `py` names a [Python module or test](tests) (`module.test_name` or `module.Class.test_name`). `spec` names a [policy key](spec/policy-v1.json).
+[Find and run a cited test](docs/checks/phase-1a.md#finding-and-running-a-cited-test). `fetch` names a test in npm-registry-fetch's `test/auth.js`. `config` and `cli` refer to `workspaces/config/test/` and `test/lib/` in npm/cli. `e2e` refers to a [local registry scenario](poc/npm-e2e/run.js) and `probe` to a [platform check](poc/platform-probes/run.js), excluding `info` lines. `py` names a [Python module or test](tests) (`module.test_name` or `module.Class.test_name`). `spec` names a [policy key](spec/policy-v1.json).
 
 [Config sources](#config-sources) · [File selection](#file-selection) · [Child processes](#child-processes) · [Authorization callback](#authorization-callback) · [Request routes](#request-routes) · [Paths and working directory](#paths-and-working-directory) · [Process controls](#process-controls) · [Output and diagnostics](#output-and-diagnostics) · [Credential selection](#credential-selection) · [Commands and account requests](#commands-and-account-requests) · [CLI regression checks](#cli-regression-checks) · [Python checks](#python-checks)
 

@@ -122,6 +122,30 @@ The workflow also runs the npm/cli files the prototype changes with `node node_m
 
 [`poc/full-suites/compare.js`](../../poc/full-suites/compare.js) is run by CI and counts a test file as a regression only when it fails all three reruns with the prototype and passes all three without it. A file that fails one or two of the three is listed under "failed once, not every time" and the run still passes: a regression that shows up only intermittently is not caught by the gate, so the list has to be read.
 
+### Finding and running a cited test
+
+In the [implementation notes](../../phase-1a-implementation.md#evidence), the prefix tells you where to look. Copy the name after the prefix.
+
+- `cli` and `config` are test titles in npm/cli under `test/lib/` and `workspaces/config/test/`. `fetch` titles are in `test/auth.js` in npm-registry-fetch.
+- `e2e` names a scenario or check in the [local registry suite](../../poc/npm-e2e/run.js). `probe` names a check in the [platform probes](../../poc/platform-probes/run.js).
+- `py` names a [Python test module or test](../../tests). `spec` names a [policy key](../../spec/policy-v1.json) you can look up directly.
+
+From the RFC checkout, find the `project-proxy-helper` scenario:
+
+```sh
+rg -n -F 'project-proxy-helper' poc/npm-e2e/run.js
+```
+
+Use the [checkout setup and local registry command](#reproducing-the-checks) to run the whole suite. It takes the two patched checkouts as arguments. Search its `ok` or `FAIL` lines for `project-proxy-helper`.
+
+For a CLI example, use the patched npm/cli checkout with its dependencies installed as above. From that checkout, run the one test in `test/lib/npm.js` whose title contains the quoted words:
+
+```sh
+node node_modules/tap/bin/run.js --no-coverage \
+  --grep 'runs the token helper of user config' \
+  test/lib/npm.js
+```
+
 ### Patch sizes
 
 Count added lines in `lib/` and `workspaces/config/lib/`. [The claims check](../../poc/claims/check.js) compares the commit IDs and additions in the [submissions table](../../phase-1a-implementation.md#submissions) with the mbox patches. The original counts used these commands in the prototype branches (the patches can acquire new commit IDs when applied).
