@@ -235,7 +235,7 @@ Revisit if a CI job points npm’s CA at a file that a pull request can change w
 
 #### Disabling a project route
 
-A project’s `proxy=false`, empty `ca=` or `strict-ssl=false` still counts as a project route for an `http:` loopback registry. This includes `false` even when it switches the proxy off. Only a registry on this machine over `http:` meets it, since for `https:` the proxy keys are exempt; telling an enabling value from a disabling one for each key is code with one user, and a refusal is the safe side.
+A project’s `proxy=false` blocks the helper for an `http:` loopback request even though it disables the proxy. On `https:` requests, npm exempts only `proxy` and `https-proxy`. On both protocols, npm still blocks the helper if the project supplies the effective `ca` (even an empty `ca=`), `cafile` or `strict-ssl=false`. Refusing the request is safer than trying to distinguish enabling and disabling values for each key.
 
 Revisit if a repository needs this setup.
 
