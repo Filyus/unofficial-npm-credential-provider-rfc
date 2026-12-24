@@ -646,6 +646,11 @@ const PROBES = [
   ['dist-tag, a CI job token', 'PUT', '/api/v4/projects/{p}/packages/npm/-/package/@acme%2fwidgets/dist-tags/beta', 'job', () => '2.4.0'],
 ]
 
+// GitLab 19.7 answers a group's and the instance's packument from the project's metadata cache,
+// where 19.6 built it for each request (the flag `npm_namespace_metadata_cache`, off by default
+// there, is gone); another version is compared strictly until somebody has looked at it
+const namespaceCacheOf = (version) => version.startsWith('19.7.')
+
 const runProbes = async ({ instance, log }) => {
   const resolve = (value, ctx) =>
     typeof value === 'string'
@@ -667,7 +672,7 @@ const runProbes = async ({ instance, log }) => {
   }
 
   // the fake
-  const fakeState = PROBE_FAKE_STATE()
+  const fakeState = { ...PROBE_FAKE_STATE(), namespaceCache: namespaceCacheOf(instance.version) }
   const handle = createFake(fakeState)
   const exchanges = []
   const fake = await startFake((request) => {

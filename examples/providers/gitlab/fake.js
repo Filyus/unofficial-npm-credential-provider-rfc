@@ -28,6 +28,8 @@
 //
 //   packages                                packages the project registry holds, name to versions
 //                                           (the default: @acme/widgets 2.4.0)
+//   namespaceCache                          a group's and the instance's packument comes from the
+//                                           project's metadata cache, as on GitLab 19.7
 //   jobToken                                the CI job token of a running job of project 42
 //   access                                  more OAuth access tokens, token to { level }, level being the
 //                                           member's role (40 Maintainer, 30 Developer)
@@ -48,6 +50,8 @@ const OK = { vary: 'Origin', 'cache-control': 'max-age=0, private, must-revalida
 const NO = { vary: 'Origin', 'cache-control': 'no-cache' }
 const api = (status, body) => json(status, body, status >= 400 ? NO : OK)
 const unauthorized = () => api(401, { message: '401 Unauthorized' })
+// a packument served from GitLab's metadata cache: the same JSON, sent as a file
+const cached = (body) => json(200, body, { ...NO, 'content-type': 'application/octet-stream' })
 // the token endpoint, and the other OAuth endpoints of Doorkeeper
 const NO_STORE = { vary: 'Origin', 'cache-control': 'no-store' }
 const DESCRIPTIONS = {
@@ -295,7 +299,7 @@ const createFake = (state) => {
         if (!versions) {
           return { status: 302, headers: { ...NO, location: `https://registry.npmjs.org/${rest}`, 'content-type': 'text/plain' }, json: `You are being redirected to https://registry.npmjs.org/${rest}` }
         }
-        return json(200, packument(name, versions), { ...NO, 'content-type': 'application/octet-stream' })
+        return cached(packument(name, versions))
       }
       if (method === 'PUT') {
         if (!who.write) {
@@ -319,7 +323,10 @@ const createFake = (state) => {
         return who.answer
       }
       const versions = state.packages[name]
-      return versions ? api(200, packument(name, versions)) : { status: 302, headers: { ...NO, location: `https://registry.npmjs.org/${wide[1]}`, 'content-type': 'text/plain' }, json: `You are being redirected to https://registry.npmjs.org/${wide[1]}` }
+      if (versions) {
+        return state.namespaceCache ? cached(packument(name, versions)) : api(200, packument(name, versions))
+      }
+      return { status: 302, headers: { ...NO, location: `https://registry.npmjs.org/${wide[1]}`, 'content-type': 'text/plain' }, json: `You are being redirected to https://registry.npmjs.org/${wide[1]}` }
     }
     return null
   }
